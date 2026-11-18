@@ -938,7 +938,7 @@ grade wasn't changed since). UI: src/screens/tutor/WorkRules.jsx (LateFields and
 NewSchoolYear on Office → Students), src/screens/learner/Steps.jsx (useLocks/useMySteps, MyClassSteps on the class page, GroupCard,
 WorkRulesNote); My work, WorkDetail, Library, Today and Results show locks, closing, groups and late marks. The sweep never presses
 "Move everyone up…", "Undo it" or "Copy the class". Website: schools.html, features.html, privacy.html.
-Canvas gaps, part 2 (17 Nov 2026, app 1.1.118; Aaryan: "yes and part 2 before step 7, go"; learners see their running grade
+Canvas gaps, part 2 (17 Nov 2026, app 1.1.118; run 118 passed every job, the sweep too; Aaryan: "yes and part 2 before step 7, go"; learners see their running grade
 only when the teacher switches it on). Block "Canvas gaps, part 2" near the end of setup.sql (before "Live updates in the app"); it
 also changes part 1's `_work_rules`, `_group_handed_in`, `_hand_in`, `finish_marking`, `_attempt_gate`, `attempt_detail`, `work_results`
 and `copy_class` in place. Pools: `questions.pool` (1–9) and `assignments.pool_pick` {pool: how many} (cleaned by `_pool_pick` in
