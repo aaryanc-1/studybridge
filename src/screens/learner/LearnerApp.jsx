@@ -39,6 +39,7 @@ function notificationTarget(n) {
   if (n.kind === 'attempt_cancelled') return '/work';
   if (n.kind === 'cards') return '/study';
   if (n.kind === 'feedback_reply') return '/settings?s=contact';
+  if (n.kind === 'delete_request') return '/settings?s=data'; // the school replied about deleting their account
   if (n.kind === 'message') return '/messages';
   if (n.kind === 'session') return '/live';
   if (n.kind === 'assignment' && r.assignment_id) return `/work/${r.assignment_id}`;

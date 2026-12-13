@@ -2407,6 +2407,38 @@ try {
   await shot(A, 'office-hours-teacher');
   await P2L.close();
 
+  step('Deleting at a school: Anaya asks her school to delete her account (she can’t just delete it there); the manager keeps it for now and tells her why');
+  // for this step the centre is a school, then a centre again for the rest
+  const delOrg = (await srv.db.query(`select o.id, o.kind, o.name from public.organisations o join public.org_members m on m.org_id = o.id join public.profiles p on p.id = m.user_id where p.email = 'aaryan@example.com'`)).rows[0];
+  await srv.db.query(`update public.organisations set kind = 'school' where id = $1`, [delOrg.id]);
+  const DL = await (await browser.newContext({ viewport: { width: 1280, height: 820 } })).newPage();
+  watch(DL, 'learner (deleting at a school)');
+  await (await import('./sweep.mjs')).signIn(DL, web.url, 'anaya@example.com');
+  await DL.goto(web.url + '#/settings?s=data');
+  await DL.getByRole('button', { name: 'Ask to delete my account' }).click();
+  await DL.getByLabel('Anything your school should know').fill('We’re moving away at the end of term.');
+  await DL.getByRole('button', { name: `Ask ${delOrg.name} to delete my account` }).click();
+  await DL.getByText(/^You asked .*hasn’t decided yet\.$/).waitFor();
+  await shot(DL, 'learner-asks-school-to-delete');
+  await a11y(DL, 'Asking her school to delete her account');
+  await A.goto(web.url + '#/office/students');
+  await A.getByRole('heading', { name: 'Asked to delete their account' }).waitFor();
+  await A.getByText('“We’re moving away at the end of term.”').waitFor();
+  await A.getByRole('button', { name: 'Keep the account' }).click();
+  const delKeep = A.getByRole('dialog', { name: /^Keep Anaya’s account/ });
+  await delKeep.getByLabel('Tell Anaya why').fill('We keep school records until the end of term. Ask us again then.');
+  await delKeep.getByRole('button', { name: 'Send' }).click();
+  await delKeep.waitFor({ state: 'detached' });
+  await A.getByText(/^Kept by .*: We keep school records/).waitFor();
+  await shot(A, 'office-delete-request-kept');
+  await a11y(A, 'Requests to delete an account');
+  await DL.reload();
+  await DL.getByRole('button', { name: 'Ask to delete my account' }).click();
+  await DL.getByText('“We keep school records until the end of term. Ask us again then.”').waitFor();
+  assert.equal((await srv.db.query(`select count(*)::int n from auth.users where email = 'anaya@example.com'`)).rows[0].n, 1, 'nothing deleted');
+  await DL.close();
+  await srv.db.query(`update public.organisations set kind = $2 where id = $1`, [delOrg.id, delOrg.kind]);
+
   step('Students on their own: the Owner picks the content account and adds every subject; the content account opens 0607');
   const cc = createClient(srv.url, srv.anonKey, { auth: { persistSession: false } });
   await cc.auth.signUp({ email: 'content@example.com', password: 'secret123' });

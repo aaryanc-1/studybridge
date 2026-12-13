@@ -294,6 +294,13 @@ export const orgWaitingTeachers = () => run(sb().rpc('org_waiting_teachers'));
 export const orgApproveTeacher = (userId, ok, role = 'tutor') => run(sb().rpc('org_approve_teacher', { p_user: userId, p_ok: ok, p_role: role }));
 export const exportMyData = () => run(sb().rpc('export_my_data'));
 export const deleteMyAccount = (confirm) => run(sb().rpc('delete_my_account', { p_confirm: confirm }));
+// Deleting in a centre or school (12 Dec 2026): what Delete my account will do ('staff' hands on, 'pupil' asks the
+// school, 'own' deletes), a pupil's request to their school, and the office's list to decide
+export const deleteAccountInfo = () => run(sb().rpc('delete_account_info'));
+export const askToDelete = (note) => run(sb().rpc('ask_to_delete', { p_note: note || null }));
+export const withdrawDeleteRequest = () => run(sb().rpc('withdraw_delete_request'));
+export const deleteRequests = () => run(sb().rpc('delete_requests'));
+export const decideDeleteRequest = (id, del, reply) => run(sb().rpc('decide_delete_request', { p_id: id, p_delete: del, p_reply: reply || null }));
 export const adminSelling = () => run(sb().rpc('admin_selling'));
 export const adminEarlyAccess = () => run(sb().rpc('admin_early_access'));
 export const adminContactMessages = () => run(sb().rpc('admin_contact_messages'));

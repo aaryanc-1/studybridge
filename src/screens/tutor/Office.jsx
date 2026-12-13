@@ -4,7 +4,7 @@
 // brings one learner's record, attendance, behaviour, absences and reports together.
 import { useMemo, useState } from 'react';
 import Icon from '../../ui/Icon.jsx';
-import { Avatar, Empty, Field, Link, Loading, Modal, Page, Seg, Stat, Toggle, go, useRoute, useToast } from '../../ui/kit.jsx';
+import { Avatar, Empty, Field, Link, Loading, Modal, Page, Seg, Stat, Toggle, go, useConfirm, useRoute, useToast } from '../../ui/kit.jsx';
 import { useQuery, invalidate } from '../../lib/data.js';
 import * as api from '../../lib/api.js';
 import { day, ymd } from '../../lib/format.js';
@@ -59,6 +59,7 @@ export default function Office({ tab = 'today' }) {
         <Absences />
       ) : shown === 'students' ? (
         <>
+          {access === 'all' && <DeleteRequests />}
           {access === 'all' && <NewSchoolYear />}
           <Students />
         </>
@@ -334,6 +335,114 @@ function Flags({ l }) {
     </span>
   ) : null;
 }
+// Pupils who asked to delete their account (12 Dec 2026). The school decides: delete it (everything in it goes, for every
+// school and tutor they have), or keep it for now and say why. Only the office and managers see this.
+function DeleteRequests() {
+  const q = useQuery('delete-requests', api.deleteRequests);
+  const toast = useToast();
+  const confirm = useConfirm();
+  const [keeping, setKeeping] = useState(null);
+  const [reply, setReply] = useState('');
+  const [busy, setBusy] = useState(false);
+  const list = q.data || [];
+  if (!list.length) return null;
+  const decide = async (r, del, why) => {
+    setBusy(true);
+    try {
+      await api.decideDeleteRequest(r.id, del, why);
+      invalidate('delete-requests', 'student-records');
+      toast(del ? `${first(r.name)}’s account is deleted` : `${first(r.name)} has your answer`);
+      setKeeping(null);
+      setReply('');
+    } catch (e) {
+      toast({ title: 'Couldn’t do that', body: e.message, tone: 'bad' });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="card">
+      <h2>Asked to delete their account</h2>
+      <div className="small muted">
+        Delete it, and everything in it goes, for every school and tutor they have. Or keep it for now and tell them why, for example
+        records the school must keep until they leave.
+      </div>
+      <div className="list">
+        {list.map((r) => (
+          <div key={r.id} className="item">
+            <span className="grow">
+              <span className="name">
+                <Link to={`/student/${r.learner_id}`}>{r.name}</Link>
+              </span>
+              <span className="meta">
+                {r.grade != null && <span>{yearName(r.grade)}</span>}
+                <span>Asked {day(r.asked_at)}</span>
+              </span>
+              {r.note && <span className="small">“{r.note}”</span>}
+              {r.status === 'kept' && (
+                <span className="small muted">
+                  Kept by {r.decided_by || 'the office'}: {r.reply}
+                </span>
+              )}
+            </span>
+            {r.status === 'waiting' ? (
+              <span className="row wrap" style={{ gap: 6 }}>
+                <button className="btn sm" disabled={busy} onClick={() => setKeeping(r)}>
+                  Keep the account
+                </button>
+                <button
+                  className="btn sm danger"
+                  disabled={busy}
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: `Delete ${r.name}’s account?`,
+                      body: 'Their work, marks, records, messages and everything else in it are deleted, here and with any other school or tutor. Their parents are told. This can’t be undone.',
+                      ok: 'Delete the account',
+                      danger: true,
+                    });
+                    if (ok) decide(r, true);
+                  }}
+                >
+                  Delete the account
+                </button>
+              </span>
+            ) : (
+              <span className="pill">Kept</span>
+            )}
+          </div>
+        ))}
+      </div>
+      {keeping && (
+        <Modal
+          title={`Keep ${first(keeping.name)}’s account for now`}
+          onClose={() => setKeeping(null)}
+          foot={
+            <>
+              <button className="btn" onClick={() => setKeeping(null)}>
+                Cancel
+              </button>
+              <button className="btn primary" disabled={busy || reply.trim().length < 5} onClick={() => decide(keeping, false, reply)}>
+                Send
+              </button>
+            </>
+          }
+        >
+          <Field label={`Tell ${first(keeping.name)} why`} hint="They see this in Settings → Your data, and can ask again later.">
+            <textarea
+              className="textarea"
+              autoFocus
+              value={reply}
+              onChange={(e) => setReply(e.target.value)}
+              maxLength={1000}
+              placeholder="For example: we keep school records until the end of the year. Ask us again in July."
+            />
+          </Field>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
 function Students() {
   const q = useQuery('student-records', api.studentRecords);
   const [find, setFind] = useState('');

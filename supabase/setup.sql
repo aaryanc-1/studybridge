@@ -38,6 +38,9 @@ end $$;
 -- The demo StudyBridge's fake accounts (see admin_demo_build): fenced off from Admin's numbers, lists and emails
 alter table public.profiles add column if not exists demo boolean not null default false;
 alter table public.profiles add column if not exists demo_label text;
+-- A centre's or school's teacher who deleted their account (12 Dec 2026): their name, email and sign-in are gone, and what
+-- they did there stays with the place, shown as "Former teacher" (see _close_teacher)
+alter table public.profiles add column if not exists closed_at timestamptz;
 
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created after insert on auth.users
@@ -806,6 +809,20 @@ create policy prof_jobs_tutor on public.prof_jobs for select using (tutor_id = a
 -- ---------------------------------------------------------------------
 -- Notifications (+ phone push through ntfy.sh when pg_net is available)
 -- ---------------------------------------------------------------------
+-- What a phone alert says (12 Dec 2026). ntfy.sh is a public service, so an alert never carries a name, a mark, a
+-- title or anything else from StudyBridge: only that something of a general kind is waiting. Tapping it opens the app.
+create or replace function public._alert_words(p_kind text) returns text
+language sql immutable as $$
+  select case
+    when p_kind = 'test' then 'Phone alerts are working.'
+    when p_kind = 'study_reminder' then 'Time for StudyBridge: a few minutes today keeps your streak going.'
+    when p_kind in ('session', 'meeting', 'office', 'cover', 'timetable_change') then 'You have a lesson or meeting update in StudyBridge.'
+    when p_kind in ('message', 'note', 'family_message', 'stream_reply', 'class_post', 'feedback_reply', 'report_reply', 'portfolio_comment')
+      then 'You have a new message in StudyBridge.'
+    else 'You have something new in StudyBridge.'
+  end
+$$;
+
 create or replace function public.notify_user(p_user uuid, p_kind text, p_title text, p_body text, p_ref jsonb default '{}')
 returns void language plpgsql security definer set search_path = public as $$
 declare
@@ -820,7 +837,8 @@ begin
   if v_topic is not null and v_phone and exists (select 1 from pg_extension where extname = 'pg_net') then
     begin
       execute 'select net.http_post(url := $1, body := $2)'
-        using 'https://ntfy.sh', jsonb_build_object('topic', v_topic, 'title', p_title, 'message', coalesce(p_body, ''), 'tags', jsonb_build_array('books'));
+        using 'https://ntfy.sh', jsonb_build_object('topic', v_topic, 'title', 'StudyBridge', 'message', public._alert_words(p_kind),
+                                                    'click', 'https://gostudybridge.com/app/', 'tags', jsonb_build_array('books'));
     exception when others then
       raise notice 'phone alert failed: %', sqlerrm;
     end;
@@ -1859,7 +1877,7 @@ begin
     select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.display_name, 'email', coalesce(u.email::text, p.email), 'role', p.role,
                                         'joined_at', coalesce(u.created_at, p.created_at), 'last_sign_in_at', u.last_sign_in_at) order by p.display_name)
     from public.profiles p left join auth.users u on u.id = p.id
-    where case when p_tutor is null then p.role is null else p.tutor_id = p_tutor and p.role = 'learner' end), '[]');
+    where case when p_tutor is null then p.role is null and p.closed_at is null else p.tutor_id = p_tutor and p.role = 'learner' end), '[]');
 end $$;
 
 -- Approve a waiting tutor, pause (suspend) one, or switch them back on
@@ -9824,6 +9842,7 @@ language plpgsql security definer set search_path = public as $$
 declare b jsonb;
 begin
   if not coalesce((select enforce_plans from public.app_config where id = 1), false) then return; end if;
+  if current_setting('studybridge.handing_on', true) = 'on' then return; end if; -- learners passed on inside a place
   b := public._bill(p_tutor);
   if b is null or b ->> 'state' in ('free', 'trial', 'card') or public._counted_by(p_tutor, p_learner) then return; end if;
   if b ->> 'state' = 'unpaid' then
@@ -10430,6 +10449,8 @@ $$;
 create or replace function public._paid_guard() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
+  -- a teacher closing their account hands their work on even when the place hasn't paid (deleting is always allowed)
+  if current_setting('studybridge.handing_on', true) = 'on' then return new; end if;
   if public._tutor_locked() then
     raise exception 'Your free week has ended, so StudyBridge is read-only. Pay in Settings → Your plan to carry on. Nothing is deleted.';
   end if;
@@ -21471,6 +21492,349 @@ begin
                            'second_mark_save(uuid, jsonb, text, boolean)', 'second_mark_cancel(uuid)', 'second_mark_agree(uuid, jsonb)',
                            'second_marks_for(uuid)', 'save_office_hours(jsonb)', 'office_hours_mine()', 'office_teachers()', 'office_slots(uuid)',
                            'book_office_hour(uuid, timestamptz, text, text)', 'cancel_office_booking(uuid)'] loop
+    execute format('revoke execute on function public.%s from public, anon', f);
+    execute format('grant execute on function public.%s to authenticated', f);
+  end loop;
+end $$;
+
+-- =====================================================================
+-- Deleting an account in a centre or school (12 Dec 2026; Aaryan: "go", after the data protection check). Plain deleting
+-- cascades through every table: a school teacher's account took their classes, the work they set and their learners'
+-- answers and marks with it, and left the learners they looked after without a teacher. Now:
+-- * A teacher (or office member) in a centre or school with someone else in it hands everything on to a successor (another
+--   manager, else its longest-standing teacher, who becomes a manager if they were the only one): their classes, the learners
+--   they looked after, the work, notes, files, lessons and subjects they made. Their own messages with learners stay where
+--   they are (the successor never reads them), their future parents' meetings and office hours are cancelled, and then the
+--   account is closed: name, email and sign-in removed, never able to sign in again ("Former teacher").
+-- * A school's pupil (a school teacher or class, or a school sign-up) asks the school instead: the school decides (its office
+--   and managers), deletes the whole account or says why it keeps it. Centres' learners and everyone else delete as before.
+-- =====================================================================
+create or replace function public._staff_place(p_user uuid) returns uuid
+language sql stable security definer set search_path = public as $$
+  select o.id from public.org_members m join public.organisations o on o.id = m.org_id
+   where m.user_id = p_user and o.kind in ('centre', 'school') limit 1
+$$;
+-- Who takes over from someone leaving a place: another manager, else its longest-standing teacher (never the office)
+create or replace function public._successor(p_user uuid, p_org uuid) returns uuid
+language sql stable security definer set search_path = public as $$
+  select m.user_id from public.org_members m join public.profiles p on p.id = m.user_id
+   where m.org_id = p_org and m.user_id <> p_user and m.role in ('manager', 'tutor') and p.role = 'tutor' and p.status = 'active'
+   order by (m.role = 'manager') desc, m.joined_at, m.user_id limit 1
+$$;
+-- The schools a learner is a pupil of: through a teacher or class there, or a school sign-up it has confirmed
+create or replace function public._pupil_schools(p_learner uuid) returns setof uuid
+language sql stable security definer set search_path = public as $$
+  select o.id from public.organisations o
+   where o.kind = 'school'
+     and exists (select 1 from public.profiles where id = p_learner and role = 'learner')
+     and (o.id in (select public._place_of(t) from public._teachers_of(p_learner) t)
+          or o.id = (select school_id from public.profiles where id = p_learner and (school_ok or tutor_id is not null)))
+$$;
+
+create or replace function public._close_teacher(p_user uuid, p_org uuid, p_to uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  v_name text := coalesce((select nullif(trim(display_name), '') from public.profiles where id = p_user), 'A teacher');
+  v_to_name text := (select display_name from public.profiles where id = p_to);
+  v_place text := (select name from public.organisations where id = p_org);
+  v_promoted boolean := false;
+  v_tbl text;
+  c record;
+  b record;
+  t record;
+  l uuid;
+begin
+  if p_to is null or p_to = p_user then raise exception 'Nobody to hand over to.'; end if;
+  perform set_config('studybridge.handing_on', 'on', true);
+  -- the place keeps a manager
+  if exists (select 1 from public.org_members where org_id = p_org and user_id = p_user and role = 'manager')
+     and not exists (select 1 from public.org_members where org_id = p_org and role = 'manager' and user_id <> p_user) then
+    update public.org_members set role = 'manager' where org_id = p_org and user_id = p_to;
+    v_promoted := true;
+  end if;
+  -- classes: the successor teaches every class they ran or taught (other teachers stay), and runs the ones they ran
+  for c in select id, tutor_id from public.classes
+            where tutor_id = p_user or id in (select class_id from public.class_teachers where teacher_id = p_user) loop
+    insert into public.class_teachers (class_id, teacher_id) values (c.id, p_to) on conflict do nothing;
+    delete from public.class_teachers where class_id = c.id and teacher_id = p_user;
+    if c.tutor_id = p_user then update public.classes set tutor_id = p_to where id = c.id; end if;
+  end loop;
+  -- work set for a class goes to whoever teaches that class now (the successor, for theirs); a class nobody teaches any
+  -- more keeps the work's learners but not the class. Its questions, answers and hand-ins follow the work.
+  foreach v_tbl in array array['assignments', 'lessons', 'files', 'sessions', 'lesson_series'] loop
+    execute format('update public.%I x set class_id = null where x.tutor_id = $1 and x.class_id is not null
+                     and not exists (select 1 from public.class_teachers ct where ct.class_id = x.class_id)', v_tbl) using p_user;
+    execute format('update public.%I x set tutor_id = coalesce(case when public._teaches_class(x.class_id, $2) then $2 end,
+                       (select ct.teacher_id from public.class_teachers ct where ct.class_id = x.class_id order by ct.added_at, ct.teacher_id limit 1))
+                     where x.tutor_id = $1 and x.class_id is not null', v_tbl) using p_user, p_to;
+  end loop;
+  update public.questions x set tutor_id = a.tutor_id from public.assignments a where a.id = x.assignment_id and x.tutor_id = p_user;
+  update public.question_passages x set tutor_id = a.tutor_id from public.assignments a where a.id = x.assignment_id and x.tutor_id = p_user;
+  update public.question_keys x set tutor_id = q.tutor_id from public.questions q where q.id = x.question_id and x.tutor_id = p_user;
+  update public.attempts x set tutor_id = a.tutor_id from public.assignments a where a.id = x.assignment_id and x.tutor_id = p_user;
+  update public.responses x set tutor_id = t2.tutor_id from public.attempts t2 where t2.id = x.attempt_id and x.tutor_id = p_user;
+  update public.timetable_slots set teacher_id = null where teacher_id = p_user; -- the class's teachers take those lessons
+  -- the learners they looked after
+  for l in select id from public.profiles where role = 'learner' and tutor_id = p_user loop
+    delete from public.learner_links where learner_id = l and tutor_id = p_to;
+    update public.profiles set tutor_id = p_to where id = l;
+    perform public.notify_user(l, 'org', 'Your teacher changed',
+      'Your teacher closed their StudyBridge account. ' || coalesce(v_to_name, 'Another teacher') || ' looks after your account now. Your work and marks are kept.', '{}');
+  end loop;
+  delete from public.learner_links k
+   where k.tutor_id = p_user
+     and (exists (select 1 from public.learner_links x where x.learner_id = k.learner_id and x.tutor_id = p_to)
+          or exists (select 1 from public.profiles x where x.id = k.learner_id and x.tutor_id = p_to));
+  update public.learner_links set tutor_id = p_to where tutor_id = p_user;
+  -- codes nobody used yet stop working
+  delete from public.invites where tutor_id = p_user and accepted_by is null;
+  delete from public.parent_invites where tutor_id = p_user and accepted_by is null;
+  -- parents' meetings and office hours still to come are cancelled
+  for b in select * from public.meeting_bookings where teacher_id = p_user and status = 'booked' and starts_at > now() loop
+    update public.meeting_bookings set status = 'cancelled', cancelled_at = now(), cancel_reason = 'The teacher has left.' where id = b.id;
+    perform public.notify_user(b.parent_id, 'meeting', 'A meeting was cancelled',
+      'Your meeting on ' || to_char(b.starts_at at time zone public._tz_of(b.parent_id), 'FMDy FMDD FMMon, HH24:MI') || ' can’t go ahead: the teacher has left.',
+      jsonb_build_object('event_id', b.event_id));
+  end loop;
+  delete from public.meeting_times where teacher_id = p_user and ends_at > now();
+  for b in select * from public.office_bookings where teacher_id = p_user and status = 'booked' and starts_at > now() loop
+    update public.office_bookings set status = 'cancelled' where id = b.id;
+    update public.sessions set cancelled = true where id = b.session_id;
+    perform public.notify_user(b.learner_id, 'office', 'Office hours cancelled',
+      'Your office hour on ' || to_char(b.starts_at at time zone public._tz_of(b.learner_id), 'FMDy FMDD FMMon, HH24:MI') || ' can’t go ahead: the teacher has left.',
+      jsonb_build_object('booking_id', b.id));
+  end loop;
+  delete from public.office_hours where teacher_id = p_user;
+  update public.second_marks set status = 'cancelled' where marker_id = p_user and status = 'asked';
+  update public.second_marks set asked_by = p_to where asked_by = p_user;
+  update public.core_projects set supervisor_id = null where supervisor_id = p_user; -- the coordinator picks a new supervisor
+  -- everything they made goes to the successor (their own messages with learners stay with them, unread by anyone new)
+  delete from public.parent_reports r
+   where r.tutor_id = p_user and exists (select 1 from public.parent_reports x where x.tutor_id = p_to and x.learner_id = r.learner_id and x.week_start = r.week_start);
+  update public.subjects s set catalogue = null
+   where s.tutor_id = p_user and s.catalogue is not null and exists (select 1 from public.subjects x where x.tutor_id = p_to and x.catalogue = s.catalogue);
+  for t in select c2.conrelid::regclass as tbl, a.attname as col
+             from pg_constraint c2 join pg_attribute a on a.attrelid = c2.conrelid and a.attnum = c2.conkey[1]
+            where c2.contype = 'f' and c2.confrelid = 'public.profiles'::regclass and a.attname in ('tutor_id', 'owner_id')
+              and c2.conrelid::regclass::text not in ('profiles', 'classes', 'learner_links', 'comments', 'tutor_settings', 'tutor_secrets',
+                                                      'prof_settings', 'prof_limits', 'prof_alerts', 'prof_costs', 'prof_jobs') loop
+    execute format('update %s set %I = $1 where %I = $2', t.tbl, t.col, t.col) using p_to, p_user;
+  end loop;
+  -- out of the place, and nothing personal left behind
+  delete from public.org_members where org_id = p_org and user_id = p_user;
+  delete from public.notifications where user_id = p_user;
+  delete from public.push_subscriptions where user_id = p_user;
+  delete from public.phone_alerts where user_id = p_user;
+  delete from public.tutor_settings where tutor_id = p_user;
+  delete from public.tutor_secrets where tutor_id = p_user;
+  delete from public.prof_settings where tutor_id = p_user;
+  delete from public.calendar_tokens where user_id = p_user;
+  delete from public.drive_emails where user_id = p_user;
+  delete from public.family_reads where user_id = p_user;
+  delete from public.school_email_codes where user_id = p_user;
+  delete from public.feedback where user_id = p_user;
+  delete from public.admin_notes where user_id = p_user;
+  update public.profiles
+     set display_name = 'Former teacher', email = null, role = null, status = 'suspended', tutor_id = null, school_id = null,
+         avatar_color = null, signup = '{}', country = null, grade = null, stripe_customer = null, closed_at = now()
+   where id = p_user;
+  update auth.users set email = 'closed-' || p_user || '@deleted.invalid', encrypted_password = null, raw_user_meta_data = '{}',
+         banned_until = '2999-01-01'
+   where id = p_user;
+  begin
+    delete from auth.identities where user_id = p_user; -- e.g. their Google sign-in
+  exception when others then raise notice 'could not remove sign-in identities: %', sqlerrm;
+  end;
+  begin
+    if to_regclass('auth.refresh_tokens') is not null then execute 'delete from auth.refresh_tokens where user_id = $1::text' using p_user; end if;
+  exception when others then null;
+  end;
+  begin
+    if to_regclass('auth.sessions') is not null then execute 'delete from auth.sessions where user_id = $1' using p_user; end if;
+  exception when others then null;
+  end;
+  -- the successor and the place's other managers hear about it
+  perform public.notify_user(p_to, 'org', v_name || ' closed their StudyBridge account',
+    'Their classes, learners and work in ' || v_place || ' are with you now.'
+      || case when v_promoted then ' You’re a manager of ' || v_place || ' now.' else '' end
+      || ' To give a class to another teacher, edit it in Learners → Classes.', jsonb_build_object('org_id', p_org));
+  perform public.notify_user(m.user_id, 'org', v_name || ' closed their StudyBridge account',
+    'Their classes, learners and work went to ' || coalesce(v_to_name, 'another teacher') || '.', jsonb_build_object('org_id', p_org))
+     from public.org_members m where m.org_id = p_org and m.role = 'manager' and m.user_id <> p_to;
+end $$;
+
+-- A school's pupil asks their school to delete their account; the school's office and managers decide
+create table if not exists public.delete_requests (
+  id uuid primary key default gen_random_uuid(),
+  learner_id uuid not null references public.profiles (id) on delete cascade,
+  org_id uuid not null references public.organisations (id) on delete cascade,
+  note text check (note is null or length(note) <= 500),
+  status text not null default 'waiting' check (status in ('waiting', 'kept', 'withdrawn')),
+  reply text check (reply is null or length(reply) <= 1000),
+  decided_by uuid references public.profiles (id) on delete set null,
+  asked_at timestamptz not null default now(),
+  decided_at timestamptz
+);
+create unique index if not exists delete_requests_waiting on public.delete_requests (learner_id, org_id) where status = 'waiting';
+create index if not exists delete_requests_org on public.delete_requests (org_id, asked_at desc);
+alter table public.delete_requests enable row level security;
+revoke all on public.delete_requests from public, anon, authenticated;
+
+create or replace function public.delete_my_account(p_confirm text)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  me public.profiles;
+  l uuid;
+  v_org uuid;
+  v_to uuid;
+  v_school text;
+begin
+  select * into me from public.profiles where id = auth.uid();
+  if me.id is null then raise exception 'Not signed in.'; end if;
+  if upper(trim(coalesce(p_confirm, ''))) <> 'DELETE' then raise exception 'Type DELETE to confirm.'; end if;
+  if exists (select 1 from public.platform_admins where user_id = me.id) then raise exception 'The StudyBridge admin account can’t be deleted here.'; end if;
+  if me.role = 'tutor' then
+    v_org := public._staff_place(me.id);
+    if v_org is not null and exists (select 1 from public.org_members where org_id = v_org and user_id <> me.id) then
+      v_to := public._successor(me.id, v_org);
+      if v_to is null then
+        raise exception 'Nobody else in % can take over your classes and learners. Ask for another teacher or manager to be added first.',
+          (select name from public.organisations where id = v_org);
+      end if;
+      perform public._close_teacher(me.id, v_org, v_to);
+      return;
+    end if;
+    for l in select id from public.profiles where tutor_id = me.id and role = 'learner' loop
+      perform public.notify_user(l, 'tutor_left', 'Your tutor closed their StudyBridge account',
+        'Your work with them was deleted. You can join another tutor with a new invite.', '{}');
+    end loop;
+    delete from public.learner_subjects where tutor_id = me.id;
+    update public.profiles set role = null, tutor_id = null, programme_id = null where tutor_id = me.id and role = 'learner';
+  elsif me.role = 'learner' then
+    select string_agg(o.name, ' and ' order by o.name) into v_school from public.organisations o where o.id in (select public._pupil_schools(me.id));
+    if v_school is not null then
+      raise exception '% looks after your account, so they decide whether to delete it. Ask them in Settings → Your data.', v_school;
+    end if;
+    if me.tutor_id is not null then
+      perform public.notify_user(me.tutor_id, 'learner_left', coalesce(me.display_name, 'A learner') || ' deleted their account',
+        'Their work and marks were deleted with it.', '{}');
+    end if;
+  end if;
+  delete from public.invites where accepted_by = me.id;
+  delete from auth.users where id = me.id;
+end $$;
+
+-- What "Delete my account" will do for the signed-in person: 'staff' (hands on to someone at the place), 'pupil' (asks the
+-- school) or 'own' (deletes everything)
+create or replace function public.delete_account_info() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me public.profiles; v_org uuid;
+begin
+  select * into me from public.profiles where id = auth.uid();
+  if me.id is null then raise exception 'Not signed in.'; end if;
+  if me.role = 'tutor' then
+    v_org := public._staff_place(me.id);
+    if v_org is not null and exists (select 1 from public.org_members where org_id = v_org and user_id <> me.id) then
+      return jsonb_build_object('kind', 'staff', 'place', (select name from public.organisations where id = v_org),
+                                'to', (select display_name from public.profiles where id = public._successor(me.id, v_org)));
+    end if;
+  elsif me.role = 'learner' and exists (select 1 from public._pupil_schools(me.id)) then
+    return jsonb_build_object('kind', 'pupil',
+      'schools', (select jsonb_agg(jsonb_build_object('id', o.id, 'name', o.name) order by o.name)
+                    from public.organisations o where o.id in (select public._pupil_schools(me.id))),
+      'requests', coalesce((select jsonb_agg(jsonb_build_object('id', r.id, 'school', o.name, 'status', r.status, 'note', r.note,
+                                                                'reply', r.reply, 'asked_at', r.asked_at, 'decided_at', r.decided_at)
+                                              order by r.asked_at desc)
+                              from public.delete_requests r join public.organisations o on o.id = r.org_id
+                             where r.learner_id = me.id and r.status <> 'withdrawn' and r.asked_at > now() - interval '90 days'), '[]'));
+  end if;
+  return jsonb_build_object('kind', 'own');
+end $$;
+
+create or replace function public.ask_to_delete(p_note text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me public.profiles; s uuid;
+begin
+  select * into me from public.profiles where id = auth.uid() and role = 'learner';
+  if me.id is null or not exists (select 1 from public._pupil_schools(me.id)) then
+    raise exception 'You can delete your account yourself in Settings → Your data.';
+  end if;
+  if exists (select 1 from public.delete_requests where learner_id = me.id and status = 'waiting') then
+    raise exception 'You’ve already asked. Your school will reply here.';
+  end if;
+  if (select count(*) from public.delete_requests where learner_id = me.id and asked_at > now() - interval '30 days') >= 6 then
+    raise exception 'You’ve asked several times this month. Talk to your school’s office.';
+  end if;
+  for s in select public._pupil_schools(me.id) loop
+    insert into public.delete_requests (learner_id, org_id, note) values (me.id, s, left(nullif(trim(coalesce(p_note, '')), ''), 500));
+    perform public.notify_user(m.user_id, 'delete_request', coalesce(nullif(trim(me.display_name), ''), 'A learner') || ' asked to delete their StudyBridge account',
+      'Decide in Office → Students: delete it, or say why the school needs to keep it.', jsonb_build_object('learner_id', me.id))
+       from public.org_members m join public.profiles p on p.id = m.user_id
+      where m.org_id = s and m.role in ('manager', 'office') and p.role = 'tutor' and p.status = 'active';
+  end loop;
+  return public.delete_account_info();
+end $$;
+
+create or replace function public.withdraw_delete_request() returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  update public.delete_requests set status = 'withdrawn', decided_at = now() where learner_id = auth.uid() and status = 'waiting';
+  return public.delete_account_info();
+end $$;
+
+-- The office's list: requests still waiting, and what was decided in the last 30 days
+create or replace function public.delete_requests() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare v_org uuid := public._my_school();
+begin
+  if v_org is null or not public._org_office(v_org) then raise exception 'The office and managers only.'; end if;
+  return coalesce((
+    select jsonb_agg(jsonb_build_object('id', r.id, 'learner_id', r.learner_id, 'name', p.display_name, 'grade', p.grade, 'note', r.note,
+                                        'status', r.status, 'reply', r.reply, 'asked_at', r.asked_at, 'decided_at', r.decided_at,
+                                        'decided_by', (select display_name from public.profiles where id = r.decided_by))
+                     order by (r.status = 'waiting') desc, r.asked_at desc)
+      from public.delete_requests r join public.profiles p on p.id = r.learner_id
+     where r.org_id = v_org and r.status <> 'withdrawn' and (r.status = 'waiting' or r.decided_at > now() - interval '30 days')), '[]');
+end $$;
+
+-- Delete the pupil's account (everything in it, as they asked), or keep it and tell them why
+create or replace function public.decide_delete_request(p_id uuid, p_delete boolean, p_reply text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  r public.delete_requests;
+  v_first text;
+  v_place text;
+begin
+  select * into r from public.delete_requests where id = p_id for update;
+  if r.id is null or not public._org_office(r.org_id) or r.org_id is distinct from public._my_school() then raise exception 'Not found.'; end if;
+  if r.status <> 'waiting' then raise exception 'That’s already been decided.'; end if;
+  if r.learner_id not in (select public._school_learner_ids(r.org_id)) then raise exception 'They aren’t at your school any more.'; end if;
+  v_place := (select name from public.organisations where id = r.org_id);
+  if p_delete then
+    v_first := split_part(coalesce(nullif(trim((select display_name from public.profiles where id = r.learner_id)), ''), 'Your child'), ' ', 1);
+    perform public.notify_user(pl.parent_id, 'account_deleted', v_first || '’s StudyBridge account was deleted',
+      v_place || ' deleted it, as ' || v_first || ' asked. Everything in it went with it.', '{}')
+       from public.parent_links pl where pl.learner_id = r.learner_id;
+    delete from public.invites where accepted_by = r.learner_id;
+    delete from auth.users where id = r.learner_id;
+    return jsonb_build_object('deleted', true);
+  end if;
+  if length(trim(coalesce(p_reply, ''))) < 5 then raise exception 'Say why the school needs to keep it.'; end if;
+  update public.delete_requests set status = 'kept', reply = left(trim(p_reply), 1000), decided_by = auth.uid(), decided_at = now() where id = r.id;
+  perform public.notify_user(r.learner_id, 'delete_request', v_place || ' replied about deleting your account', left(trim(p_reply), 300), '{}');
+  return jsonb_build_object('deleted', false);
+end $$;
+
+revoke execute on function public._alert_words(text) from public, anon, authenticated;
+revoke execute on function public._staff_place(uuid) from public, anon, authenticated;
+revoke execute on function public._successor(uuid, uuid) from public, anon, authenticated;
+revoke execute on function public._pupil_schools(uuid) from public, anon, authenticated;
+revoke execute on function public._close_teacher(uuid, uuid, uuid) from public, anon, authenticated;
+do $$
+declare f text;
+begin
+  foreach f in array array['delete_my_account(text)', 'delete_account_info()', 'ask_to_delete(text)', 'withdraw_delete_request()', 'delete_requests()',
+                           'decide_delete_request(uuid, boolean, text)'] loop
     execute format('revoke execute on function public.%s from public, anon', f);
     execute format('grant execute on function public.%s to authenticated', f);
   end loop;

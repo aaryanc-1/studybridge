@@ -5867,3 +5867,111 @@ test('Canvas gaps, part 2: question pools, random numbers and passages, a gradeb
   await db.query(`update sessions set starts_at = now() - interval '1 day' where id = $1`, [past]);
   assert.equal((await val('QT', `select my_attendance()`)).not_taken.some((x) => x.id === past), false);
 });
+
+test('deleting an account in a school: a teacher hands everything on and is closed; a pupil asks the school, which decides; phone alerts say nothing', async () => {
+  const mk = async (k, email, name = k) => {
+    U[k] = (await db.query(`insert into auth.users (email, raw_user_meta_data) values ($1, $2) returning id`, [email, { name }])).rows[0].id;
+  };
+  for (const [k, n] of [['DM', 'Mrs Banda'], ['DT', 'Mr Phiri'], ['DT2', 'Ms Zulu']]) {
+    await mk(k, k.toLowerCase() + '@del.x', n);
+    await one(k, `select * from become_tutor($1, 'Africa/Lusaka')`, [n]);
+    await as('A', `select admin_set_status($1, 'active')`, [U[k]]);
+  }
+  const code = (await val('DM', `select org_make_centre('Lusaka Hills')`)).code;
+  await val('DT', `select org_join($1)`, [code]);
+  await val('DT2', `select org_join($1)`, [code]);
+  const org = (await db.query(`select org_id from org_members where user_id = $1`, [U.DM])).rows[0].org_id;
+  await db.query(`update organisations set kind = 'school' where id = $1`, [org]);
+  const join = async (tutor, k) => {
+    await mk(k, k.toLowerCase() + '@del.x', k);
+    const c = await val(tutor, `insert into invites (name) values ($1) returning code`, [k]);
+    await one(k, `select * from accept_invite($1, $2)`, [c, k]);
+  };
+  await join('DT', 'DP1');
+  await join('DT2', 'DP2');
+  const sub = await val('DT', `insert into subjects (name) values ('Maths 0580') returning id`);
+  const cls = await val('DM', `select save_class(null, 'Grade 9 maths', null, $1, $2)`, [[U.DP1, U.DP2], [U.DT]]);
+  const shared = await val('DM', `select save_class(null, 'Grade 9 science', null, $1, $2)`, [[U.DP2], [U.DT, U.DT2]]);
+  const hw = await val('DT', `insert into assignments (title, kind, subject_id, class_id, visibility) values ('Simultaneous equations', 'homework', $1, $2, 'visible') returning id`, [sub, cls]);
+  const own = await val('DT', `insert into assignments (title, kind, subject_id, learner_ids, visibility) values ('Just for DP1', 'homework', $1, $2, 'visible') returning id`, [sub, [U.DP1]]);
+  await as('DP1', `select start_attempt($1, 'web')`, [hw]);
+  const note = await val('DT', `insert into comments (tutor_id, learner_id, body) values (auth.uid(), $1, 'Well done today') returning id`, [U.DP1]);
+  await as('DT', `select * from create_parent_invite($1, 'Mum')`, [U.DP1]).then(async ([inv]) => {
+    await mk('DPa', 'mum@del.x', 'Mum');
+    await one('DPa', `select * from accept_parent_invite($1, 'Mum', 'Africa/Lusaka')`, [inv.code]);
+  });
+  const unused = await val('DT', `insert into invites (name) values ('Nobody yet') returning code`);
+
+  // what Delete my account will do, before anyone presses it
+  assert.deepEqual(await val('DT', `select delete_account_info()`), { kind: 'staff', place: 'Lusaka Hills', to: 'Mrs Banda' });
+  assert.equal((await val('DP1', `select delete_account_info()`)).kind, 'pupil');
+  assert.equal((await val('DPa', `select delete_account_info()`)).kind, 'own');
+
+  // Mr Phiri deletes his account: Mrs Banda (the manager) takes over; nothing of the school's is lost
+  await as('DT', `select delete_my_account('DELETE')`);
+  const sql = async (q, p) => (await db.query(q, p)).rows[0];
+  assert.equal((await sql(`select count(*)::int n from auth.users where id = $1`, [U.DT])).n, 1, 'the row stays, so nothing cascades');
+  const closed = await sql(`select display_name, email, role, status, closed_at is not null as closed from profiles where id = $1`, [U.DT]);
+  assert.deepEqual(closed, { display_name: 'Former teacher', email: null, role: null, status: 'suspended', closed: true });
+  const login = await sql(`select email, encrypted_password, banned_until > now() as banned from auth.users where id = $1`, [U.DT]);
+  assert.equal(login.email, `closed-${U.DT}@deleted.invalid`);
+  assert.equal(login.encrypted_password, null);
+  assert.equal(login.banned, true, 'can never sign in again');
+  assert.equal((await sql(`select count(*)::int n from org_members where user_id = $1`, [U.DT])).n, 0);
+  assert.equal((await sql(`select tutor_id from classes where id = $1`, [cls])).tutor_id, U.DM, 'their class stays, run by the successor');
+  const teachers = async (c) => (await db.query(`select teacher_id from class_teachers where class_id = $1 order by teacher_id`, [c])).rows.map((r) => r.teacher_id);
+  assert.deepEqual(await teachers(cls), [U.DM]);
+  assert.deepEqual((await teachers(shared)).sort(), [U.DM, U.DT2].sort());
+  assert.equal((await sql(`select tutor_id from assignments where id = $1`, [hw])).tutor_id, U.DM);
+  assert.equal((await sql(`select tutor_id from assignments where id = $1`, [own])).tutor_id, U.DM);
+  assert.equal((await sql(`select tutor_id from subjects where id = $1`, [sub])).tutor_id, U.DM);
+  assert.equal((await sql(`select count(*)::int n from attempts where assignment_id = $1 and learner_id = $2 and tutor_id = $3`, [hw, U.DP1, U.DM])).n, 1, 'the pupil’s work is kept');
+  assert.equal((await sql(`select tutor_id, role from profiles where id = $1`, [U.DP1])).tutor_id, U.DM, 'the pupils they looked after get the successor');
+  assert.equal((await sql(`select count(*)::int n from parent_links where learner_id = $1`, [U.DP1])).n, 1, 'their parent stays linked');
+  assert.equal((await sql(`select tutor_id from comments where id = $1`, [note])).tutor_id, U.DT, 'their messages stay theirs: the successor never reads them');
+  assert.equal((await as('DM', `select id from comments where id = $1`, [note])).length, 0);
+  assert.equal((await as('DP1', `select id from comments where id = $1`, [note])).length, 1, 'the pupil keeps them');
+  assert.equal((await sql(`select count(*)::int n from invites where code = $1`, [unused])).n, 0, 'unused codes stop working');
+  assert.ok((await as('DM', `select title, body from notifications where kind = 'org' and title = 'Mr Phiri closed their StudyBridge account'`))[0].body.includes('are with you now'));
+  assert.equal((await as('DP1', `select * from notifications where kind = 'org' and title = 'Your teacher changed'`)).length, 1);
+  assert.ok((await as('DM', `select id from assignments where id = $1`, [hw])).length === 1, 'the successor sees the work');
+
+  // the only manager going hands the place on too: Ms Zulu becomes its manager
+  assert.equal((await val('DM', `select delete_account_info()`)).to, 'Ms Zulu');
+  await as('DM', `select delete_my_account('DELETE')`);
+  assert.equal((await sql(`select role from org_members where user_id = $1`, [U.DT2])).role, 'manager');
+  assert.equal((await sql(`select tutor_id from classes where id = $1`, [cls])).tutor_id, U.DT2);
+  assert.equal((await sql(`select tutor_id from profiles where id = $1`, [U.DP1])).tutor_id, U.DT2);
+  assert.ok((await as('DT2', `select body from notifications where kind = 'org' and title = 'Mrs Banda closed their StudyBridge account'`))[0].body.includes('manager'));
+
+  // a school's pupil asks the school instead of deleting; the school decides
+  await fails(as('DP1', `select delete_my_account('DELETE')`), /Lusaka Hills looks after your account/);
+  await as('DP1', `select ask_to_delete('I’m moving to another school')`);
+  await fails(as('DP1', `select ask_to_delete()`), /already asked/);
+  assert.equal((await val('DP1', `select delete_account_info()`)).requests[0].status, 'waiting');
+  await fails(as('DP2', `select delete_requests()`), /office and managers only/);
+  const asked = await val('DT2', `select delete_requests()`);
+  assert.deepEqual(asked.map((r) => [r.name, r.status, r.note]), [['DP1', 'waiting', 'I’m moving to another school']]);
+  assert.equal((await as('DT2', `select * from notifications where kind = 'delete_request'`)).length, 1);
+  await fails(as('DT2', `select decide_delete_request($1, false, '')`, [asked[0].id]), /Say why/);
+  await as('DT2', `select decide_delete_request($1, false, 'We keep records until the end of term.')`, [asked[0].id]);
+  assert.equal((await val('DP1', `select delete_account_info()`)).requests[0].reply, 'We keep records until the end of term.');
+  assert.equal((await as('DP1', `select * from notifications where kind = 'delete_request'`)).length, 1);
+  await fails(as('DT2', `select decide_delete_request($1, true)`, [asked[0].id]), /already been decided/);
+  // asked again, then withdrawn, then asked and deleted
+  await as('DP1', `select ask_to_delete()`);
+  await as('DP1', `select withdraw_delete_request()`);
+  assert.equal((await val('DT2', `select delete_requests()`)).filter((r) => r.status === 'waiting').length, 0);
+  await as('DP1', `select ask_to_delete()`);
+  const again = (await val('DT2', `select delete_requests()`)).find((r) => r.status === 'waiting');
+  assert.deepEqual(await val('DT2', `select decide_delete_request($1, true)`, [again.id]), { deleted: true });
+  assert.equal((await sql(`select count(*)::int n from auth.users where id = $1`, [U.DP1])).n, 0, 'deleted, everything with it');
+  assert.equal((await as('DPa', `select * from notifications where kind = 'account_deleted'`)).length, 1, 'the parent is told');
+
+  // phone alerts carry no names, titles or marks: only what kind of thing is waiting
+  assert.equal((await sql(`select public._alert_words('marked') w`)).w, 'You have something new in StudyBridge.');
+  assert.equal((await sql(`select public._alert_words('note') w`)).w, 'You have a new message in StudyBridge.');
+  assert.equal((await sql(`select public._alert_words('session') w`)).w, 'You have a lesson or meeting update in StudyBridge.');
+  await fails(as('DT2', `select _alert_words('marked')`), /permission denied/);
+  assert.ok(!/p_title|p_body/.test((await sql(`select prosrc from pg_proc where proname = 'notify_user'`)).prosrc.split('ntfy.sh')[1]), 'the alert never sends the title or body');
+});

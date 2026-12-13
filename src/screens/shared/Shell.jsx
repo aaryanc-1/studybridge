@@ -341,6 +341,8 @@ function useAnnouncer(target) {
     if (fresh.some((n) => n.kind === 'joined')) invalidate('learners', 'learner_subjects', 'invites', 'accounts', 'class_members');
     if (fresh.some((n) => n.kind === 'class')) invalidate('assignments', 'lessons', 'files', 'sessions', 'learners', 'classes', 'class_members', 'class_teachers', 'class-pool');
     if (fresh.some((n) => n.kind === 'org')) invalidate('org', 'org-overview');
+    // deleting in a school (12 Dec 2026): a pupil asked, or the school replied
+    if (fresh.some((n) => n.kind === 'delete_request')) invalidate('delete-requests', 'delete-info');
     // the school office (5 Nov 2026): a family's absence note or a change to a learner's details, and the office's reply
     if (fresh.some((n) => ['absence_report', 'absence_reply', 'record'].includes(n.kind))) invalidate('absences', 'office-day', 'child-absences', 'record', 'student-records', 'register:');
     // parents, more (6 Nov 2026): a family message, a parents' meeting booked or moved, a portfolio piece or comment
@@ -467,7 +469,7 @@ function iconFor(kind) {
   return (
     { submitted: 'clipboard', note: 'message', message: 'message', marked: 'checkCircle', joined: 'user', lockdown: 'alert', session: 'video', assignment: 'clipboard', lesson: 'book', paused: 'pause',
       family_message: 'message', family_report: 'flag', meeting: 'calendar', portfolio: 'star', portfolio_comment: 'message',
-      peer_review: 'users', peer_shared: 'users', peer_done: 'users', peer_returned: 'users', peer_report: 'flag', drive_ask: 'file' }[kind] || 'bell'
+      peer_review: 'users', peer_shared: 'users', peer_done: 'users', peer_returned: 'users', peer_report: 'flag', drive_ask: 'file', delete_request: 'trash' }[kind] || 'bell'
   );
 }
 

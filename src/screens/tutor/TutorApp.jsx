@@ -51,6 +51,7 @@ function notificationTarget(n, office, officeOnly) {
   if (n.kind === 'portfolio_comment' && r.learner_id) return `/learners/${r.learner_id}/portfolio`;
   // the school office (5 Nov 2026): absences families report, and changes to a learner's details
   if (n.kind === 'absence_report') return office ? '/office/absences' : '/timetable/attendance';
+  if (n.kind === 'delete_request') return '/office/students'; // a pupil asked the school to delete their account
   if (n.kind === 'record' && r.learner_id) return office ? `/student/${r.learner_id}` : `/learners/${r.learner_id}/details`;
   if ((n.kind === 'submitted' || n.kind === 'self_marked') && r.attempt_id) return `/marking/${r.attempt_id}`;
   if (n.kind === 'second_mark') return '/marking?tab=second'; // asked to second-mark

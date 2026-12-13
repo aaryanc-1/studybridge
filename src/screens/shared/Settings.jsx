@@ -598,6 +598,9 @@ function PhoneAlerts() {
         }}
         title="Send alerts to my phone"
       />
+      <div className="small muted">
+        To keep things private, an alert only says that something new is waiting, never who or what. Tap it to open StudyBridge.
+      </div>
       <div>
         <button
           className="btn"
@@ -1356,6 +1359,9 @@ function LearnerPhoneAlerts() {
         }}
         title="Send reminders to my phone"
       />
+      <div className="small muted">
+        To keep things private, an alert only says that something new is waiting, never who or what. Tap it to open StudyBridge.
+      </div>
     </Section>
   );
 }
@@ -1872,6 +1878,8 @@ function YourData() {
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [typed, setTyped] = useState('');
+  // what deleting does here: in a centre or school a teacher hands everything on; a school's pupil asks the school
+  const info = useQuery(app.me.role === 'admin' ? null : 'delete-info', api.deleteAccountInfo).data;
   if (app.me.role === 'admin') return null;
   return (
     <Section id="data" icon="download" title="Your data" sub="Download a copy of everything that’s yours, or delete your account.">
@@ -1903,18 +1911,22 @@ function YourData() {
           <Icon name="download" size={16} /> {busy ? 'Getting it ready…' : 'Download my data'}
         </button>
         <button className="btn danger ghost" onClick={() => setDeleting((x) => !x)} aria-expanded={deleting}>
-          <Icon name="trash" size={16} /> Delete my account
+          <Icon name="trash" size={16} /> {info?.kind === 'pupil' ? 'Ask to delete my account' : 'Delete my account'}
         </button>
       </div>
-      {deleting && (
+      {deleting && info?.kind === 'pupil' ? (
+        <AskSchoolToDelete info={info} />
+      ) : deleting && (
         <div className="note small stack sm">
           <div className="strong">This can’t be undone.</div>
           <div>
-            {app.me.role === 'tutor'
-              ? 'Your subjects, work, marks, reports and files are deleted. Your learners keep their accounts and can join another tutor with a new invite; their work with you is deleted.'
-              : app.me.role === 'learner'
-                ? 'Your work, marks and messages are deleted, and your tutor is told.'
-                : 'Your parent account and its links are deleted.'}{' '}
+            {info?.kind === 'staff'
+              ? `You’re in ${info.place}, so nothing of theirs is lost: your classes, learners and the work you set stay there with ${info.to || 'its manager'}. Your name, email and sign-in are removed, and you won’t be able to sign in again. Your messages with learners stay with them; nobody new reads them.`
+              : app.me.role === 'tutor'
+                ? 'Your subjects, work, marks, reports and files are deleted. Your learners keep their accounts and can join another tutor with a new invite; their work with you is deleted.'
+                : app.me.role === 'learner'
+                  ? 'Your work, marks and messages are deleted, and your tutor is told.'
+                  : 'Your parent account and its links are deleted.'}{' '}
             Download your data first if you want a copy.
           </div>
           <div className="row wrap">
@@ -1938,6 +1950,71 @@ function YourData() {
         </div>
       )}
     </Section>
+  );
+}
+
+// A school's pupil asks their school to delete their account: the school deletes it, with everything in it, or says
+// why it keeps it for now
+function AskSchoolToDelete({ info }) {
+  const toast = useToast();
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const schools = info.schools || [];
+  const names = schools.map((s) => s.name).join(' and ');
+  const latest = (info.requests || [])[0];
+  const act = async (fn, done) => {
+    setBusy(true);
+    try {
+      await fn();
+      invalidate('delete-info');
+      setNote('');
+      toast(done);
+    } catch (e) {
+      toast({ title: 'Couldn’t do that', body: e.message, tone: 'bad' });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="note small stack sm">
+      <div>
+        {names} {schools.length > 1 ? 'look' : 'looks'} after your account, so {schools.length > 1 ? 'they decide' : 'the school decides'}. They’ll
+        delete it, with everything in it, or tell you why they need to keep it for now. Download your data first if you want a copy.
+      </div>
+      {latest?.status === 'waiting' ? (
+        <>
+          <div className="strong">
+            You asked {ago(latest.asked_at)}. {latest.school} hasn’t decided yet.
+          </div>
+          <div className="row wrap">
+            <button className="btn" disabled={busy} onClick={() => act(api.withdrawDeleteRequest, 'Your request is withdrawn')}>
+              Withdraw my request
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          {latest?.status === 'kept' && (
+            <div>
+              <span className="strong">{latest.school} is keeping your account for now:</span> “{latest.reply}”
+            </div>
+          )}
+          <textarea
+            className="textarea"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            maxLength={500}
+            placeholder="Anything they should know (optional)"
+            aria-label="Anything your school should know"
+          />
+          <div className="row wrap">
+            <button className="btn danger solid" disabled={busy} onClick={() => act(() => api.askToDelete(note), `${names} has your request`)}>
+              Ask {schools.length > 1 ? 'them' : names} to delete my account
+            </button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 

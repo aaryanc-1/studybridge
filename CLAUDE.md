@@ -976,6 +976,32 @@ the teacher is told, 'office'), `cancel_office_booking` (cancels the lesson and 
 lessons out of "no register". UI: src/screens/shared/OfficeHours.jsx (OfficeHoursTeacher = Timetable → Office hours, OfficeHoursCard on
 Today, OfficeHoursLearner `/office-hours`). Website: schools.html "Fair tests, clear grades" and "Office hours", features.html "Fair tests
 and office hours", privacy.html (second marking, office hours).
+Data protection fixes 1 and 2 (12 Dec 2026; Aaryan: "go", after the GDPR/Zambia check, Claude Doc
+https://claude.ai/artifact/XGv9Y1yYB89ByqiUcKYopa). Phone alerts carry nothing: `notify_user` posts to ntfy.sh only the title
+"StudyBridge", `_alert_words(kind)` (something new / a new message / a lesson or meeting update / the study reminder / the test) and
+`click` = the web app; Settings says so under both phone-alert switches, privacy.html lists ntfy. Deleting in a centre or school
+(block "Deleting an account in a centre or school" near the end of setup.sql): a plain `delete from auth.users` cascades through
+~110 tables, so a school teacher's account took their classes, the work they set and their learners' answers and marks with it.
+Now `delete_my_account` for a tutor (or office member) in a centre/school with anyone else in it calls `_close_teacher(user, org,
+_successor(user, org))`: the successor is another manager, else the longest-standing teacher (never the office), made manager if the
+leaver was the only one; they're added to every class the leaver ran or taught (others stay); work set for a class goes to whoever
+teaches that class now (a class nobody teaches loses class_id, keeping its learners), its questions, keys, passages, attempts and
+responses follow the work; the leaver's main learners get the successor as main teacher ("Your teacher changed"); their links,
+subjects and everything else with a `tutor_id`/`owner_id` FK to profiles go to the successor (a generic loop; `comments` stay with the
+leaver so nobody new reads their messages; Prof's money tables stay); unused invites and parent codes go, future parents' meetings and
+office hours are cancelled (families told), second marking asked of them is cancelled, IB supervisor set null; then the account is
+closed, not deleted: `profiles` display_name 'Former teacher', email/role/tutor_id/school_id null, status 'suspended', `closed_at`;
+`auth.users` email `closed-<id>@deleted.invalid`, no password, empty metadata, banned_until 2999; identities, sessions and refresh
+tokens deleted; their notifications, push devices, phone alerts, settings, secrets, calendar token, Drive email, support messages and
+admin notes deleted. `_paid_guard` and `_room_check` skip while `studybridge.handing_on` is set (transaction-local), so an unpaid
+place never blocks deleting. A sole member of a place deletes as before. School pupils (`_pupil_schools`: a school teacher or class,
+or a confirmed school sign-up; centres' learners are unchanged) can't delete themselves: `delete_my_account` refuses, Settings → Your
+data shows "Ask to delete my account" (`AskSchoolToDelete`: `ask_to_delete(note)`, `withdraw_delete_request`, table `delete_requests`
+waiting|kept|withdrawn, one waiting per school, at most 6 asks in 30 days), the school's office and managers get 'delete_request' and
+decide on Office → Students (`DeleteRequests`: `delete_requests()`, `decide_delete_request(id, delete, reply)`: delete removes the whole
+account and tells linked parents ('account_deleted'); keep needs a reason, which the pupil sees). `delete_account_info()` tells
+Settings which case applies (staff with place and successor, pupil with schools and requests, own). Admin's no-role list skips closed
+accounts. Not yet (in the doc): files in storage stay after an account is deleted; retention limits; an access log; the privacy page rewrite.
 
 ## 2.0 (agreed 7 Oct 2026, not built; full plan in docs/MASTER.md "2.0 plan")
 - Aaryan is the Owner and decides everything, including who gets Admin/Reviewer access. He is Owner, Admin and
