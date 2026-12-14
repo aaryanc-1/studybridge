@@ -976,7 +976,7 @@ the teacher is told, 'office'), `cancel_office_booking` (cancels the lesson and 
 lessons out of "no register". UI: src/screens/shared/OfficeHours.jsx (OfficeHoursTeacher = Timetable → Office hours, OfficeHoursCard on
 Today, OfficeHoursLearner `/office-hours`). Website: schools.html "Fair tests, clear grades" and "Office hours", features.html "Fair tests
 and office hours", privacy.html (second marking, office hours).
-Data protection fixes 1 and 2 (12 Dec 2026; Aaryan: "go", after the GDPR/Zambia check, Claude Doc
+Data protection fixes 1 and 2 (12 Dec 2026, app 1.1.119; run 119 passed every job; Aaryan: "go", after the GDPR/Zambia check, Claude Doc
 https://claude.ai/artifact/XGv9Y1yYB89ByqiUcKYopa). Phone alerts carry nothing: `notify_user` posts to ntfy.sh only the title
 "StudyBridge", `_alert_words(kind)` (something new / a new message / a lesson or meeting update / the study reminder / the test) and
 `click` = the web app; Settings says so under both phone-alert switches, privacy.html lists ntfy. Deleting in a centre or school
