@@ -11,6 +11,7 @@ import { startLiveUpdates } from '../../lib/live-updates.js';
 import { AWAY, CHECK_EVERY, IDLE, RECHECK_ON_RETURN, busyNow, idleFor, pageChanged, restartDesktop, webHasUpdate } from '../../lib/autoupdate.js';
 import { addAccount, canSwitch, otherAccounts, switchTo } from '../../lib/accounts.js';
 import { applyTextSize, dataSaver, setDataSaver, slowConnection } from '../../lib/device.js';
+import { DEMO_PEOPLE, DemoTour } from './DemoTour.jsx';
 
 export function isActive(route, item) {
   if (item.to === '/') return route.path === '/' || route.path === '';
@@ -116,8 +117,7 @@ export default function Shell({ nav, tabs, roleLabel, banner, children, notifica
 }
 
 
-// In the demo StudyBridge: who you are in it, and the way back to the Owner's own account
-const DEMO_WHO = { manager: 'the centre manager', parent: 'a parent', student: 'a student on their own' };
+// In the demo school: who you are in it, their tour, and the way back to the Owner's own account
 // After the free week, unpaid (with plan limits on): StudyBridge is read-only until it's paid; nothing is deleted
 function ReadOnlyBar() {
   const p = useQuery('my-plan', api.myPlan).data;
@@ -148,8 +148,9 @@ function DemoBar() {
     <div className="banner demo" role="status">
       <Icon name="eye" size={18} />
       <span className="grow">
-        Demo: you’re {app.me.display_name}, {DEMO_WHO[app.me.demo_label] || (app.me.role === 'tutor' ? 'a tutor' : 'a learner')}. Nothing here is real.
+        Demo: you’re {app.me.display_name}, {DEMO_PEOPLE[app.me.demo_label]?.role || (app.me.role === 'tutor' ? 'a teacher' : 'a learner')}. Nothing here is real.
       </span>
+      <DemoTour me={app.me} />
       {admin ? (
         <button type="button" className="btn sm" onClick={() => switchTo(app.me.id, admin.id)}>
           Back to my account

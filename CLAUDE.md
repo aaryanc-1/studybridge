@@ -325,7 +325,7 @@ organisation, a manager makes a class (name, subject, teacher(s), learners) and 
 in their classes; independent tutors work as now; this is also what lets a learner have a school and a private tutor at once.
 Also agreed 22 Oct: "See it as your learner" (a tutor previews their own work, notes and a learner's Today as the learner sees it)
 goes in the next build with the new Home. Screen gallery from the tests: https://claude.ai/artifact/UqRwAq1RiH36xQhjAaRSFt
-The demo StudyBridge (22 Oct 2026, app 1.1.79; Aaryan: "go, build the demo"): Admin → Demo (src/screens/admin/Demo.jsx). `api.makeDemo` signs up
+The demo StudyBridge (22 Oct 2026, app 1.1.79; Aaryan: "go, build the demo"; replaced by the demo school on 14 Dec 2026, below): Admin → Demo (src/screens/admin/Demo.jsx). `api.makeDemo` signs up
 eight accounts on a side connection (`sideClient()` in supabase.js: never keeps a sign-in), emails demo-<who>-<tag>@gostudybridge.com
 with passwords nobody keeps, then `admin_demo_build(p_accounts)` (admin only; brand-new demo addresses with no role) fills them in:
 Riverside Tuition (demo), Grace Mwansa (manager) and Daniel Okafor (tutor), Chipo/Tendai/Amara/Kofi in Year 10 maths and Year 11 physics,
@@ -1002,6 +1002,26 @@ decide on Office → Students (`DeleteRequests`: `delete_requests()`, `decide_de
 account and tells linked parents ('account_deleted'); keep needs a reason, which the pupil sees). `delete_account_info()` tells
 Settings which case applies (staff with place and successor, pupil with schools and requests, own). Admin's no-role list skips closed
 accounts. Not yet (in the doc): files in storage stay after an account is deleted; retention limits; an access log; the privacy page rewrite.
+The demo school (14 Dec 2026; Aaryan: "go"; replaces Riverside Tuition). Admin → Demo makes Mopane Ridge International School (demo), a
+pretend school in Lusaka (PYP, MYP, IGCSE, IB Diploma; no real school has the name), from 20 app sign-ups (19 without the student),
+labels in `_demo_labels()`: head Grace Mwansa (manager, doesn't teach), coordinator Samuel Chanda (manager, IB coordinator, teaches TOK,
+proofreads the DP report), office Esther Mulenga (role office), maths Mercy Tembo (IGCSE + DP maths, Form 10M), science Daniel Okafor
+(physics + DP biology, head of Grade 9 = Year 10, Form DP1, CAS adviser, second marker, away on the next school day so his lessons are
+covered), english Priya Nair (MYP Grade 8, Form 8N), pyp Thandiwe Mbewe (Grade 4T, a PYP homeroom class), tutor Peter Mumba (a private
+chemistry tutor outside the school: a learner_link to Amara, who shares with him); learners pyp1 Mapalo Banda / pyp2 Leo Sakala (grade 4),
+myp1 Aisha Patel / myp2 Tomas Kunda (8), igcse1 Chipo Banda / igcse2 Tendai Moyo (25% extra time) / igcse3 Kofi Mensah (9), dp1 Amara Phiri /
+dp2 Kabwe Zulu (11; asked to delete his account); parents Ruth Banda (Chipo and Mapalo) and Joseph Phiri (Amara); student Lina Haddad.
+Something in every feature: A/B timetable, terms, cover and a room change, lesson and am/pm registers, behaviour and Learner Profile notes,
+units (maths, MYP, three PYP), a lesson plan, steps, categories and scales, predicted and final grades, a late rule, a mock with boundaries,
+random numbers and a pool, second marking, group work, a watched test, similar answers, a rubric, MYP criteria, peer review, a passage with
+cloze/match/order, office hours, an in-person club, CAS/EE/TOK/community project, three report rounds (letters, words with ATL, a DP one being
+proofread), the school's look, records, absences, a delete request, streams, family messages, parents' meetings, portfolios, a weekly report.
+Each person has a tour (src/screens/shared/DemoTour.jsx: `DEMO_PEOPLE`, `TOURS`, shown under the DemoBar in Shell.jsx; Show me / Back /
+Next / Hide, where it's up to in localStorage `sb.demoTour.<id>`, opens by itself the first time; works on phones). `api.makeDemo` waits 30 s
+and tries again when Supabase says too many sign-ups (about 30 sign-ups and sign-ins per 5 minutes per address) and tells Demo.jsx how far it is;
+openDemo retries too. `admin_demo_remove` deletes the demo's lessons first (taking a lesson away notifies its learners, who must still
+exist), then the place-only rows (similarity, shares), the accounts and the demo's organisations. The block is near the end of setup.sql
+("The demo school"), after every feature. Demo accounts never see Home's "Get StudyBridge ready" checklist. Privacy page: Flutterwave (name and email passed on) and Gmail (where hello@/support@ arrive).
 
 ## 2.0 (agreed 7 Oct 2026, not built; full plan in docs/MASTER.md "2.0 plan")
 - Aaryan is the Owner and decides everything, including who gets Admin/Reviewer access. He is Owner, Admin and

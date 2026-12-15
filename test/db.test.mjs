@@ -2446,8 +2446,9 @@ test('organisations and classes: every tutor has one, a tutor makes it a centre 
   assert.deepEqual([ex.classes.map((c) => c.name), ex.class_members.length], [['Year 11'], 1]);
 });
 
-test('the demo StudyBridge: the Owner fills in fresh demo accounts as a pretend centre, opens any of them, and removes it; it never shows in Admin', async () => {
-  const roles = ['manager', 'tutor1', 'tutor2', 'tutor3', 'learner1', 'learner2', 'learner3', 'learner4', 'learner5', 'learner6', 'parent', 'student'];
+test('the demo school: the Owner fills in fresh demo accounts as a pretend school with every role, opens any of them, and removes it; it never shows in Admin', async () => {
+  const roles = ['head', 'coordinator', 'office', 'maths', 'science', 'english', 'pyp', 'tutor', 'pyp1', 'pyp2', 'myp1', 'myp2',
+    'igcse1', 'igcse2', 'igcse3', 'dp1', 'dp2', 'parent', 'parent2', 'student'];
   const make = async () => {
     const ids = {};
     for (const r of roles) {
@@ -2459,17 +2460,16 @@ test('the demo StudyBridge: the Owner fills in fresh demo accounts as a pretend 
   const ids = await make();
   const before = await val('A', `select admin_overview()`);
   await fails(as('T', `select admin_demo_build($1)`, [ids]), /admins only/i);
-  await fails(as('T', `select admin_demo_open($1)`, [ids.manager]), /admins only/i);
+  await fails(as('T', `select admin_demo_open($1)`, [ids.head]), /admins only/i);
   // only brand-new demo accounts: never a real one
-  await fails(as('A', `select admin_demo_build($1)`, [{ ...ids, learner4: U.L2 }]), /isn’t a new demo account/);
+  await fails(as('A', `select admin_demo_build($1)`, [{ ...ids, igcse3: U.L2 }]), /isn’t a new demo account/);
   assert.equal(await db.query(`select count(*)::int n from profiles where demo`).then((r) => r.rows[0].n), 0, 'nothing half-made');
   const d = await val('A', `select admin_demo_build($1)`, [ids]);
   assert.deepEqual(d.accounts.map((a) => a.label), roles);
-  assert.deepEqual(d.accounts.map((a) => a.role), ['tutor', 'tutor', 'tutor', 'tutor', 'learner', 'learner', 'learner', 'learner', 'learner', 'learner', 'parent', 'learner']);
+  assert.deepEqual(d.accounts.map((a) => a.role), [...Array(8).fill('tutor'), ...Array(9).fill('learner'), 'parent', 'parent', 'learner']);
   await fails(as('A', `select admin_demo_build($1)`, [await make()]), /demo already/);
-  // its class streams: the manager's notice in every class, and a question in Year 10 maths with the class's replies
-  assert.equal((await db.query(`select count(*)::int n from class_posts where author_id = $1`, [ids.manager])).rows[0].n, 3);
-  assert.equal((await db.query(`select count(*)::int n from class_post_replies r join class_posts p on p.id = r.post_id where p.author_id = $1`, [ids.tutor1])).rows[0].n, 3);
+  // nobody is emailed, and nothing goes to anyone's phone
+  assert.equal(await db.query(`select count(*)::int n from outgoing_emails o join profiles p on p.email = o.to_addr where p.demo`).then((r) => r.rows[0].n), 0);
 
   // a sign-in for any demo account, never anyone else's
   const open = async (label) => {
@@ -2479,85 +2479,101 @@ test('the demo StudyBridge: the Owner fills in fresh demo accounts as a pretend 
     return 'demo_' + label;
   };
   await fails(as('A', `select admin_demo_open($1)`, [U.T]), /isn’t a demo account/);
-  // Grace runs the centre and doesn't teach; three tutors with a class of two each
-  const G = await open('manager');
+  // Grace runs the school and doesn't teach: everyone in it, cover for Daniel, attendance, a clash, three reports, the IB core
+  const G = await open('head');
   const org = await val(G, `select my_org()`);
-  assert.deepEqual([org.name, org.kind, org.role, org.members.length], ['Riverside Tuition (demo)', 'centre', 'manager', 4]);
+  assert.deepEqual([org.name, org.kind, org.role, org.members.length], ['Mopane Ridge International School (demo)', 'school', 'manager', 7]);
   const ov = await val(G, `select org_overview()`);
-  assert.deepEqual(ov.learners.map((l) => l.name), ['Amara Phiri', 'Chipo Banda', 'Kofi Mensah', 'Mwila Zulu', 'Natasha Mwale', 'Tendai Moyo']);
-  assert.deepEqual(ov.tutors.map((t) => [t.name, t.learners]), [['Grace Mwansa', 0], ['Daniel Okafor', 2], ['Joseph Lungu', 2], ['Mercy Tembo', 2]]);
-  assert.ok(ov.learners.every((l) => l.classes.length === 2 && l.subjects.length === 1), 'a class and a homeroom each');
-  // Chipo: the class's homework (marked and back), its notes, a weekly lesson, her mock grade, a message
-  const L1 = await open('learner1');
-  const hw = await one(L1, `select id, learner_ids from assignments where title = 'Simultaneous equations'`);
-  assert.ok(hw.learner_ids.length === 2, 'the class');
+  assert.equal(ov.learners.length, 9);
+  assert.deepEqual(ov.tutors.map((t) => t.name).sort(), ['Daniel Okafor', 'Esther Mulenga', 'Grace Mwansa', 'Mercy Tembo', 'Priya Nair', 'Samuel Chanda', 'Thandiwe Mbewe']);
+  const away = (await db.query(`select starts::text from staff_away`)).rows[0];
+  const cover = await val(G, `select cover_day($1::date)`, [away.starts]);
+  assert.deepEqual(cover.away.map((a) => a.name), ['Daniel Okafor']);
+  assert.ok(cover.lessons.filter((l) => l.away).every((l) => l.cover || l.cancelled), 'every lesson of his is covered or cancelled');
+  const att = await val(G, `select attendance_overview(current_date - 14, current_date)`);
+  assert.deepEqual([att.basis, att.by_year.map((y) => y.grade)], ['days', [4, 8, 9, 11]]);
+  const gcal = await val(G, `select assessment_calendar(current_date, current_date + 14, true)`);
+  assert.deepEqual([gcal.items.map((x) => x.title).sort(), gcal.clashes.map((c) => c.name).sort()],
+    [['Algebra test', 'Electricity test', 'Statistics project'], ['Chipo Banda', 'Kofi Mensah', 'Tendai Moyo']]);
+  assert.deepEqual((await val(G, `select report_rounds()`)).rounds.map((r) => [r.title, r.status]).sort(),
+    [['Mid-term learning report', 'published'], ['Mid-term report', 'published'], ['Term 1 report (DP)', 'writing']]);
+  assert.deepEqual((await val(G, `select core_cohorts()`)).map((c) => c.kind).sort(), ['cas', 'cp', 'ee', 'tok']);
+  assert.deepEqual((await val(G, `select programme_of_inquiry()`)).map((u) => u.theme).sort(), ['express', 'organize', 'planet']);
+  // Samuel, the IB coordinator, proofreads the DP report: one part checked, one sent back to Daniel
+  const Sm = await open('coordinator');
+  const r3 = (await db.query(`select id from report_rounds where title = 'Term 1 report (DP)'`)).rows[0].id;
+  const proof = await val(Sm, `select report_proof($1)`, [r3]);
+  assert.deepEqual(proof.parts.map((p) => p.check_state).filter(Boolean).sort(), ['checked', 'returned']);
+  // Esther in the office: who isn't in (Mapalo reported, Tomas not), notes to decide, records, a request to delete an account
+  const E = await open('office');
+  assert.equal((await val(E, `select my_org()`)).role, 'office');
+  const lastAm = (await db.query(`select max(day)::text d from attendance where part = 'am'`)).rows[0].d;
+  const od = await val(E, `select office_day($1::date)`, [lastAm]);
+  assert.deepEqual(od.homerooms.map((h) => h.name), ['Form 10M', 'Form 8N', 'Form DP1', 'Grade 4T']);
+  if (lastAm === (await db.query(`select (now() at time zone 'Africa/Lusaka')::date::text d`)).rows[0].d) {
+    assert.deepEqual(od.away.map((a) => [a.name, !!a.report]), [['Mapalo Banda', true], ['Tomas Kunda', false]]);
+  }
+  assert.deepEqual((await val(E, `select absence_list('open')`)).map((r) => [r.learner, r.part]).sort(), [['Chipo Banda', 'late'], ['Mapalo Banda', 'day']]);
+  assert.deepEqual((await val(E, `select student_records()`)).learners.filter((l) => l.allergies || l.support || l.medical).map((l) => l.name),
+    ['Chipo Banda', 'Kofi Mensah', 'Tendai Moyo']);
+  assert.deepEqual((await val(E, `select delete_requests()`)).map((r) => [r.name, r.status]), [['Kabwe Zulu', 'waiting']]);
+  // Mercy: the Year 10 gradebook (tests 60%, homework 40%), steps, second marks back from Daniel, office hours, a late hand-in
+  const Mc = await open('maths');
+  const gbk = await val(Mc, `select class_gradebook((select id from classes where name = 'Year 10 IGCSE Maths'))`);
+  const cg = gbk.learners.find((l) => l.id === ids.igcse1);
+  assert.deepEqual([gbk.categories.map((c) => c.name), Number(cg.overall), cg.suggested, cg.predicted.grade], [['Tests', 'Homework'], 70.8, 'A', 'A']);
+  assert.deepEqual((await val(Mc, `select second_marks_for((select id from assignments where title = 'Calculus test'))`)).map((m) => m.status).sort(), ['asked', 'done']);
+  assert.equal((await val(Mc, `select office_hours_mine()`)).hours.length, 2);
+  assert.equal(Number((await one(Mc, `select late_days from attempts where learner_id = $1 and assignment_id = (select id from assignments where title = 'Simultaneous equations')`, [ids.igcse2])).late_days), 1);
+  // she nudges the DP class about the quick check: only Kabwe hasn't started; once in 12 hours
+  const fq = await val(Mc, `select id from assignments where title = 'Functions quick check'`);
+  assert.equal(await val(Mc, `select nudge_assignment($1)`, [fq]), 1);
+  await fails(as(Mc, `select nudge_assignment($1)`, [fq]), /last 12 hours/);
+  // Daniel: head of Grade 9, a group's shared hand-in, a watched test with Tendai's extra time, similar answers, second marking
+  const Dn = await open('science');
+  assert.deepEqual((await val(Dn, `select my_org()`)).years, [9]);
+  assert.deepEqual((await val(Dn, `select work_groups((select id from assignments where title = 'Lab report: resistance of a wire'))`)).groups.map((g) => g.members.length), [2, 1]);
+  assert.deepEqual((await val(Dn, `select exam_room((select id from assignments where title = 'Electricity test'))`)).learners.map((l) => [l.name, l.extra_pct]),
+    [['Chipo Banda', 0], ['Kofi Mensah', 0], ['Tendai Moyo', 25]]);
+  assert.equal((await val(Dn, `select similarity_overview((select id from assignments where title = 'Enzymes and temperature'))`)).length, 1);
+  assert.equal((await val(Dn, `select second_mark_queue()`)).mine.filter((m) => m.status === 'asked').length, 1);
+  // Priya: peer review (one shared, one waiting), the MYP letter
+  const Pr = await open('english');
+  assert.deepEqual((await val(Pr, `select peer_overview((select id from assignments where title = 'A letter to the council'))`)).reviews.map((r) => r.status).sort(), ['done', 'shared']);
+  // Peter, a private tutor outside the school, sees Amara's school marks only because she shares them, and never Kabwe
+  const Pt = await open('tutor');
+  assert.deepEqual((await val(Pt, `select my_org()`)).kind, 'tutor');
+  assert.deepEqual((await as(Pt, `select id from teacher_learners()`)).map((r) => r.id), [ids.dp1]);
+  assert.ok((await val(Pt, `select learner_summary($1, now() - interval '30 days', now())`, [ids.dp1])).assignments.some((a) => a.title === 'Calculus test'));
+  // Chipo: marks back, a mock grade, her running grade, report and transcript in the school's look, a portfolio
+  const L1 = await open('igcse1');
+  const hw = await one(L1, `select id from assignments where title = 'Simultaneous equations'`);
   const back = (await val(L1, `select my_attempts($1)`, [hw.id]))[0];
   assert.deepEqual([back.status, back.released, Number(back.score)], ['returned', true, 3]);
-  assert.equal((await as(L1, `select id from lessons`)).length, 1);
-  assert.ok((await as(L1, `select id from sessions where starts_at > now()`)).length >= 4, 'weekly lessons ahead');
-  const mocks = await val(L1, `select my_mocks()`);
-  assert.deepEqual([mocks[0].title, mocks[0].grade], ['Term 1 mock', 'B']);
-  assert.equal((await as(L1, `select id from comments`)).length, 2);
-  // Mercy's new Home: a card per learner with the streak, last mark, mock grade, exam and this week's plan
-  const Mc = await open('tutor1');
-  const home = await val(Mc, `select tutor_home()`);
-  const chipo = home.learners.find((l) => l.id === ids.learner1);
-  const tendai = home.learners.find((l) => l.id === ids.learner2);
-  assert.equal(home.learners.length, 2);
-  assert.ok(chipo.streak >= 1, 'studied every day');
-  assert.deepEqual([chipo.last_mark.title, Number(chipo.last_mark.score), Number(chipo.last_mark.max)], ['Simultaneous equations', 3, 4]);
-  assert.deepEqual([chipo.mock.title, chipo.mock.grade], ['Term 1 mock', 'B']);
-  assert.ok(chipo.exam.date > new Date().toISOString().slice(0, 10));
-  assert.deepEqual(chipo.plan.map((p) => p.topics), [['Algebra']]);
-  assert.equal(tendai.last_mark, null);
-  assert.equal(await val('L', `select tutor_home()`), null, 'tutors only');
-  // its gradebook: tests 60% and homework 40%, Chipo's overall from both, a grade from Mercy's boundaries, her shared predicted grade
-  const gbk = await val(Mc, `select class_gradebook((select id from classes where name = 'Year 10 maths'))`);
-  const cg = gbk.learners.find((l) => l.id === ids.learner1);
-  assert.deepEqual([gbk.categories.map((c) => c.name), Number(cg.overall), cg.suggested, cg.predicted.grade], [['Tests', 'Homework'], 70.8, 'A', 'A']);
-  assert.equal((await val(L1, `select my_predicted()`))[0].grade, 'A');
-  // and the assessment calendar: two pieces on one day next week for both of them
-  const cal = await val(Mc, `select assessment_calendar(current_date, current_date + 14)`);
-  assert.deepEqual(cal.items.map((x) => x.title), ['Algebra test', 'Statistics project']);
-  assert.deepEqual(cal.clashes.map((c) => c.name).sort(), ['Chipo Banda', 'Tendai Moyo']);
-  // report polish: Riverside's look on Chipo's Term 1 report, and her transcript
-  const ct = await val(L1, `select transcript($1)`, [ids.learner1]);
-  assert.deepEqual([ct.brand.name, ct.brand.head_name, ct.terms.map((x) => x.title), ct.rows[0].grades[ct.terms[0].id]], ['Riverside Tuition (demo)', 'Grace Mwansa', ['Term 1 report'], 'A']);
-  // school office basics: homerooms with a morning register, what the office keeps, and Ruth's note about the dentist
-  const od = await val(G, `select office_day(current_date - 1)`);
-  assert.deepEqual(od.homerooms.map((h) => h.name), ['Form 10M', 'Form 11D', 'Form 9L']);
-  assert.deepEqual((await val(G, `select absence_list()`)).filter((r) => r.status === 'waiting').map((r) => [r.learner, r.part, r.at_time]), [['Chipo Banda', 'late', '10:30']]);
-  const recs = await val(G, `select student_records()`);
-  assert.deepEqual(recs.learners.filter((l) => l.allergies || l.support || l.medical).map((l) => l.name), ['Chipo Banda', 'Amara Phiri', 'Kofi Mensah']);
-  assert.ok((await val(L1, `select learner_attendance($1)`, [ids.learner1])).days.excused >= 1, 'off ill, and her mum said so');
-  // Daniel has Amara's quiz to mark
-  const T = await open('tutor2');
-  assert.deepEqual((await val(T, `select my_org()`)).years, [10], 'head of Year 11');
-  assert.deepEqual((await val(T, `select student_records()`)).learners.map((l) => l.name), ['Amara Phiri', 'Kofi Mensah']);
-  assert.equal((await as(T, `select id from attempts where status = 'submitted'`)).length, 1);
-  // Joseph nudges Year 9 about the homework nobody has started: both are told, once in 12 hours; only posted work
-  const J = await open('tutor3');
-  const bhw = await val(J, `select id from assignments where title = 'Cells and organelles'`);
-  assert.equal(await val(J, `select nudge_assignment($1)`, [bhw]), 2);
-  const L5 = await open('learner5');
-  assert.equal(await val(L5, `select count(*)::int from notifications where user_id = auth.uid() and title = 'Reminder: Cells and organelles'`), 1);
-  await fails(as(J, `select nudge_assignment($1)`, [bhw]), /last 12 hours/);
-  await fails(as(T, `select nudge_assignment($1)`, [bhw]), /Not your work/);
-  const hidden = await val(J, `insert into assignments (title, subject_id, visibility) values ('Not yet', (select id from subjects limit 1), 'hidden') returning id`);
-  await fails(as(J, `select nudge_assignment($1)`, [hidden]), /Post it first/);
-  // Ruth sees Chipo's approved report and the student on her own
+  assert.deepEqual((await val(L1, `select my_mocks()`)).map((m) => [m.title, m.grade]), [['Term 1 mock', 'B']]);
+  assert.deepEqual((await val(L1, `select my_grades()`)).map((g) => [g.class, Number(g.overall), g.suggested]), [['Year 10 IGCSE Maths', 70.8, 'A']]);
+  const ct = await val(L1, `select transcript($1)`, [ids.igcse1]);
+  assert.deepEqual([ct.brand.name, ct.brand.head_name, ct.terms.map((x) => x.title)], ['Mopane Ridge International School (demo)', 'Grace Mwansa', ['Mid-term report']]);
+  assert.ok((await val(L1, `select learner_attendance($1)`, [ids.igcse1])).days.excused >= 1, 'off ill, and her mum said so');
+  // Kofi's Geometry step opens once he has read the Algebra notes and started its homework
+  const ksteps = (await val(await open('igcse3'), `select my_steps()`))[0].steps;
+  assert.deepEqual(ksteps.map((s) => [s.title, s.open]), [['Number', true], ['Algebra', true], ['Geometry', false], ['Statistics', true]]);
+  // Amara: her IB core, a booked office hour, and two places (the school and Peter)
+  const Am = await open('dp1');
+  assert.deepEqual((await val(Am, `select my_core()`)).map((p) => p.kind).sort(), ['cas', 'ee', 'tok']);
+  assert.equal((await val(Am, `select office_teachers()`)).bookings.length, 1);
+  assert.deepEqual((await val(Am, `select my_places()`)).map((p) => [p.kind, p.shared]), [['school', false], ['tutor', true]]);
+  // Ruth follows Chipo and Mapalo: three conversations, two meetings booked, Mapalo's report and portfolio
   const P = await open('parent');
-  const kids = await val(P, `select parent_children()`);
-  assert.deepEqual(kids.map((k) => k.name).sort(), ['Chipo Banda', 'Lina Haddad']);
-  // parents, more: Ruth's conversations (with Mercy, and the office), next week's meetings (her time with Mercy), Chipo's portfolio
-  assert.deepEqual((await val(P, `select family_list()`)).map((t) => (t.to_office ? 'office' : t.staff.name)).sort(), ['Mercy Tembo', 'office']);
-  const rm = await val(P, `select my_meetings()`);
-  assert.deepEqual([rm.events.length, rm.bookings.map((b) => [b.teacher.name, b.how, b.where])], [1, [['Mercy Tembo', 'in_person', 'Table 1']]]);
-  assert.deepEqual((await val(P, `select my_portfolio($1)`, [ids.learner1])).items.map((i) => i.title).sort(),
-    ['My fractions poster', 'Simultaneous equations', 'Teacher’s pick: explaining tree diagrams']);
-  assert.equal((await val(Mc, `select meeting_list()`))[0].mine, 1);
-  const poster = (await val(L1, `select my_portfolio()`)).items.find((i) => i.title === 'My fractions poster');
-  assert.equal((await val(L1, `select portfolio_item($1)`, [poster.id])).comments.length, 2);
+  assert.deepEqual((await val(P, `select parent_children()`)).map((k) => k.name).sort(), ['Chipo Banda', 'Mapalo Banda']);
+  assert.deepEqual((await val(P, `select family_list()`)).map((t) => (t.to_office ? 'office' : t.staff.name)).sort(), ['Mercy Tembo', 'Thandiwe Mbewe', 'office']);
+  assert.deepEqual((await val(P, `select my_meetings()`)).bookings.map((b) => b.teacher.name).sort(), ['Mercy Tembo', 'Thandiwe Mbewe']);
+  assert.deepEqual((await val(P, `select my_reports($1)`, [ids.pyp1])).map((r) => r.title), ['Mid-term learning report']);
+  assert.deepEqual((await val(P, `select my_portfolio($1)`, [ids.pyp1])).items.map((i) => i.title), ['Our market stall']);
+  // Joseph sees Amara at school and with Peter
+  const P2 = await open('parent2');
+  assert.deepEqual((await val(P2, `select parent_view($1)`, [ids.dp1])).places, ['Mopane Ridge International School (demo)', 'Peter Mumba']);
+  assert.deepEqual((await val(P2, `select family_list()`)).map((t) => t.staff.name), ['Peter Mumba']);
   const S = await open('student');
   const me = await one(S, `select self_learner, test_student, setup_done from profiles where id = auth.uid()`);
   assert.deepEqual(me, { self_learner: true, test_student: true, setup_done: true });
@@ -2565,15 +2581,19 @@ test('the demo StudyBridge: the Owner fills in fresh demo accounts as a pretend 
   // fenced off: not in Admin's tutors, students or numbers
   assert.ok(!(await val('A', `select admin_tutors()`)).some((t) => Object.values(ids).includes(t.id)));
   assert.ok(!(await val('A', `select admin_students()`)).students.some((s) => s.id === ids.student));
+  assert.ok(!(await val('A', `select admin_orgs()`)).some((o) => o.name === 'Mopane Ridge International School (demo)'));
   const after = await val('A', `select admin_overview()`);
   assert.deepEqual([after.tutors, after.learners], [before.tutors, before.learners]);
-  assert.equal((await val('A', `select admin_demo()`)).accounts.length, 12);
+  assert.equal((await val('A', `select admin_demo()`)).accounts.length, 20);
 
-  // remove: the accounts and everything in them go
-  assert.equal(await val('A', `select admin_demo_remove()`), 12);
+  // remove: the accounts, the school and everything in them go
+  assert.equal(await val('A', `select admin_demo_remove()`), 20);
   assert.equal(await db.query(`select count(*)::int n from profiles where demo or id = any($1)`, [Object.values(ids)]).then((r) => r.rows[0].n), 0);
-  assert.equal(await db.query(`select count(*)::int n from organisations where name = 'Riverside Tuition (demo)'`).then((r) => r.rows[0].n), 0);
+  assert.equal(await db.query(`select count(*)::int n from organisations where name in ('Mopane Ridge International School (demo)', 'Peter Mumba’s tutoring')`).then((r) => r.rows[0].n), 0);
   assert.equal(await db.query(`select count(*)::int n from assignments where title = 'Simultaneous equations'`).then((r) => r.rows[0].n), 0);
+  for (const t of ['attendance', 'behaviour', 'student_records', 'absence_reports', 'family_threads', 'meeting_events', 'similarity_docs', 'portfolio_items', 'access_arrangements', 'learner_shares']) {
+    assert.equal(await db.query(`select count(*)::int n from ${t} where place_id = any($1) or place_id in (select id from organisations where name like '%(demo)')`, [Object.values(ids)]).then((r) => r.rows[0].n), 0, t);
+  }
   assert.equal((await val('A', `select admin_demo()`)).accounts.length, 0);
 });
 

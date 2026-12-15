@@ -2756,29 +2756,50 @@ try {
     await a11y(A, where);
   }
 
-  step('The demo: the Owner makes a pretend centre, opens it as the centre manager and as a parent, comes back, and removes it');
+  step('The demo: the Owner makes a pretend school, opens it as the head (with her tour), the office and a parent on a phone, comes back, and removes it');
   await nav(ADM, 'Demo').click();
   await ADM.getByRole('heading', { name: 'Make the demo' }).waitFor();
   await ADM.getByRole('button', { name: 'Make the demo' }).click();
-  await ADM.getByText('The demo is ready').waitFor({ timeout: 60000 });
+  await ADM.getByText('The demo is ready').waitFor({ timeout: 120000 });
   await ADM.getByRole('heading', { name: 'Open as…' }).waitFor();
-  assert.equal(await ADM.locator('.item').filter({ has: ADM.getByRole('button', { name: /^Open as / }) }).count(), 12, 'twelve demo accounts');
+  assert.equal(await ADM.locator('.item').filter({ has: ADM.getByRole('button', { name: /^Open as / }) }).count(), 20, 'twenty demo accounts');
+  for (const g of ['Staff', 'Learners', 'Parents', 'On their own']) await ADM.getByRole('heading', { name: g, exact: true }).waitFor();
   await shot(ADM, 'admin-demo');
   await a11y(ADM, 'Admin → Demo');
   await ADM.getByRole('button', { name: 'Open as Grace' }).click();
-  await ADM.getByText(/Demo: you’re Grace Mwansa, the centre manager/).waitFor();
-  await nav(ADM, 'Centre').click();
-  await ADM.getByText('Riverside Tuition (demo)').first().waitFor();
-  for (const n of ['Chipo Banda', 'Tendai Moyo', 'Amara Phiri', 'Kofi Mensah', 'Natasha Mwale', 'Mwila Zulu', 'Mercy Tembo', 'Daniel Okafor', 'Joseph Lungu']) await ADM.getByText(n).first().waitFor();
+  await ADM.getByText(/Demo: you’re Grace Mwansa, the head of school/).waitFor();
+  // her tour opens by itself; Next goes to the Centre page
+  const tour = ADM.getByRole('region', { name: 'Demo tour' });
+  await tour.getByText('Tour · 1 of 8').waitFor();
+  await shot(ADM, 'demo-head');
+  await tour.getByRole('button', { name: 'Next' }).click();
+  await tour.getByText('Tour · 2 of 8').waitFor();
+  await ADM.getByText('Mopane Ridge International School (demo)').first().waitFor();
+  for (const n of ['Chipo Banda', 'Mapalo Banda', 'Aisha Patel', 'Amara Phiri', 'Kabwe Zulu', 'Mercy Tembo', 'Daniel Okafor', 'Priya Nair', 'Thandiwe Mbewe']) await ADM.getByText(n).first().waitFor();
   await shot(ADM, 'demo-centre');
+  await tour.getByRole('button', { name: 'Hide' }).click();
+  await ADM.getByRole('button', { name: 'Tour' }).waitFor();
   await ADM.getByRole('button', { name: 'Back to my account' }).click();
+  // the office: who isn't in, notes from families, records
+  await nav(ADM, 'Demo').click();
+  await ADM.getByRole('button', { name: 'Open as Esther' }).click();
+  await ADM.getByText(/Demo: you’re Esther Mulenga, the school office/).waitFor();
+  await ADM.goto(web.url + '#/office/absences');
+  await ADM.getByText('Mapalo Banda').first().waitFor();
+  await shot(ADM, 'demo-office');
+  await ADM.getByRole('button', { name: 'Back to my account' }).click();
+  // a parent, on a phone: both children, and the tour fits
   await nav(ADM, 'Demo').click();
   await ADM.getByRole('button', { name: 'Open as Ruth' }).click();
   await ADM.getByText(/Demo: you’re Ruth Banda, a parent/).waitFor();
-  await ADM.getByText(/Chipo/).first().waitFor();
-  await shot(ADM, 'demo-parent');
+  const wide = ADM.viewportSize();
+  await ADM.setViewportSize({ width: 390, height: 844 });
+  await ADM.getByText(/Chipo|Mapalo/).first().waitFor();
+  await ADM.getByRole('region', { name: 'Demo tour' }).getByText('Tour · 1 of 5').waitFor();
+  await shot(ADM, 'demo-parent-phone');
+  await ADM.setViewportSize(wide);
   await ADM.getByRole('button', { name: 'Back to my account' }).click();
-  // the demo's tutors never show in Admin → Tutors
+  // the demo's staff never show in Admin → Tutors
   await nav(ADM, 'Tutors').click();
   await ADM.locator('.tutor-row').first().waitFor();
   assert.equal(await ADM.locator('.tutor-row', { hasText: 'Grace Mwansa' }).count(), 0, 'not in Admin’s tutors');

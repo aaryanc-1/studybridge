@@ -380,28 +380,46 @@ export const setLearner = (id, name, programme, subjects) =>
 export const removeLearner = (id) => run(sb().rpc('remove_learner', { p_learner: id }));
 export const listInvites = () => run(sb().from('invites').select('*').order('created_at', { ascending: false }));
 
-// ---------------- the demo StudyBridge (Admin → Demo, the Owner only) ----------------
-export const DEMO_ACCOUNTS = ['manager', 'tutor1', 'tutor2', 'tutor3', 'learner1', 'learner2', 'learner3', 'learner4', 'learner5', 'learner6', 'parent', 'student'];
+// ---------------- the demo school (Admin → Demo, the Owner only) ----------------
+export const DEMO_ACCOUNTS = ['head', 'coordinator', 'office', 'maths', 'science', 'english', 'pyp', 'tutor', 'pyp1', 'pyp2', 'myp1', 'myp2',
+  'igcse1', 'igcse2', 'igcse3', 'dp1', 'dp2', 'parent', 'parent2', 'student'];
 export const adminDemo = () => run(sb().rpc('admin_demo'));
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const tooMany = (e) => e?.status === 429 || /rate limit|too many/i.test(e?.message || '');
 // The demo's accounts are plain sign-ups made on a side connection (the Owner stays signed in here) with passwords
-// nobody keeps; then the server fills them in as a pretend centre
-export async function makeDemo({ student = true } = {}) {
+// nobody keeps; then the server fills them in as a pretend school. Supabase lets one address make about 30 sign-ups
+// and sign-ins in 5 minutes, so when it says "too many" this waits and tries again (onStep says so).
+export async function makeDemo({ student = true, onStep = () => {} } = {}) {
   const side = sideClient();
   const tag = Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) => b.toString(16).padStart(2, '0')).join('');
+  const who = DEMO_ACCOUNTS.filter((w) => w !== 'student' || student);
   const ids = {};
-  for (const who of DEMO_ACCOUNTS) {
-    if (who === 'student' && !student) continue;
+  for (const [i, w] of who.entries()) {
+    onStep(`Making account ${i + 1} of ${who.length}…`);
     const password = Array.from(crypto.getRandomValues(new Uint8Array(18)), (b) => b.toString(16).padStart(2, '0')).join('');
-    const { data, error } = await side.auth.signUp({ email: `demo-${who}-${tag}@gostudybridge.com`, password });
-    if (error || !data?.user?.id) throw new Error(error ? friendly(error) : 'StudyBridge couldn’t make the demo’s accounts.');
-    ids[who] = data.user.id;
+    for (let tries = 0; ; tries++) {
+      const { data, error } = await side.auth.signUp({ email: `demo-${w}-${tag}@gostudybridge.com`, password });
+      if (!error && data?.user?.id) {
+        ids[w] = data.user.id;
+        break;
+      }
+      if (!tooMany(error) || tries >= 12) throw new Error(error ? friendly(error) : 'StudyBridge couldn’t make the demo’s accounts.');
+      onStep(`Supabase asks for a short wait. Account ${i + 1} of ${who.length} in 30 seconds…`);
+      await pause(30000);
+    }
   }
+  onStep('Filling in the school…');
   return run(sb().rpc('admin_demo_build', { p_accounts: ids }));
 }
 // "Open as": a fresh sign-in for that demo account (the server only makes one for a demo account), then switch to it
 export async function openDemo(currentId, userId) {
   const a = await run(sb().rpc('admin_demo_open', { p_user: userId }));
-  const { data, error } = await sideClient().auth.signInWithPassword({ email: a.email, password: a.password });
+  let res = await sideClient().auth.signInWithPassword({ email: a.email, password: a.password });
+  for (let tries = 0; tooMany(res.error) && tries < 4; tries++) {
+    await pause(15000);
+    res = await sideClient().auth.signInWithPassword({ email: a.email, password: a.password });
+  }
+  const { data, error } = res;
   if (error || !data?.session) throw new Error(error ? friendly(error) : 'That demo account wouldn’t open.');
   switchToSession(currentId, { id: a.id, email: a.email, name: a.name, role: a.role }, data.session);
 }

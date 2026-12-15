@@ -384,7 +384,7 @@ export default function Home() {
 
   return (
     <Page eyebrow={new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })} title={`${greeting()}, ${app.me.display_name.split(' ')[0]}`} subtitle={todayLine}>
-      {setupLeft > 0 && !hideSetup && (
+      {setupLeft > 0 && !hideSetup && !app.me.demo && (
         <div className="card tint setup">
           <div className="card-head">
             <h2>Get StudyBridge ready</h2>

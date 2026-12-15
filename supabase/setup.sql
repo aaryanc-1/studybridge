@@ -7825,501 +7825,8 @@ begin
     from public.profiles p left join auth.users u on u.id = p.id where p.role = 'tutor' and not p.demo), '[]');
 end $$;
 
--- =====================================================================
--- The demo StudyBridge (22 Oct 2026): for the Owner only, a pretend tuition centre made of fake accounts with
--- sample work, to see every kind of user's screens. The app makes the accounts (plain sign-ups with throwaway
--- passwords, emails demo-<who>-<random>@gostudybridge.com), then admin_demo_build fills them in. Demo accounts are
--- fenced off: marked profiles.demo, never in Admin's numbers or lists, never emailed, and the Owner opens them with
--- a fresh password made here (only ever for a demo account). Remove deletes them and everything in them.
--- =====================================================================
--- Admin → Demo: the demo accounts (if made) and whether a student on their own can be part of it
-create or replace function public.admin_demo() returns jsonb
-language plpgsql stable security definer set search_path = public as $$
-begin
-  perform public._admin();
-  return jsonb_build_object(
-    'accounts', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'label', p.demo_label, 'role', p.role, 'name', p.display_name, 'email', p.email)
-                           order by array_position(array['manager', 'tutor1', 'tutor2', 'tutor3', 'learner1', 'learner2', 'learner3', 'learner4', 'learner5', 'learner6', 'parent', 'student'], p.demo_label))
-                          from public.profiles p where p.demo), '[]'),
-    'made_at', (select min(created_at) from public.profiles where demo),
-    'content', public._studybridge_account() is not null);
-end $$;
-
--- Fill in the accounts the app just made. p_accounts: {"manager", "tutor1".."tutor3", "learner1".."learner6", "parent": id,
--- "student": id (optional)}. Each must be a brand-new account with no role yet and a demo address.
--- Riverside Tuition (demo): Grace runs it and doesn't teach; Mercy (maths), Daniel (physics) and Joseph (biology) each have a
--- class of two.
-create or replace function public.admin_demo_build(p_accounts jsonb) returns jsonb
-language plpgsql security definer set search_path = public as $$
-declare
-  k text;
-  v_id uuid;
-  g uuid := (p_accounts ->> 'manager')::uuid;
-  m uuid := (p_accounts ->> 'tutor1')::uuid;
-  t uuid := (p_accounts ->> 'tutor2')::uuid;
-  j uuid := (p_accounts ->> 'tutor3')::uuid;
-  l1 uuid := (p_accounts ->> 'learner1')::uuid;
-  l2 uuid := (p_accounts ->> 'learner2')::uuid;
-  l3 uuid := (p_accounts ->> 'learner3')::uuid;
-  l4 uuid := (p_accounts ->> 'learner4')::uuid;
-  l5 uuid := (p_accounts ->> 'learner5')::uuid;
-  l6 uuid := (p_accounts ->> 'learner6')::uuid;
-  par uuid := (p_accounts ->> 'parent')::uuid;
-  stu uuid := (p_accounts ->> 'student')::uuid;
-  c uuid := public._studybridge_account();
-  org uuid;
-  maths uuid; phys uuid; bio uuid; t_alg uuid; t_num uuid; t_geo uuid; t_stat uuid; t_mot uuid; t_elec uuid; t_cell uuid; t_eco uuid;
-  y10 uuid; y11 uuid; y9 uuid;
-  hw uuid; quiz uuid; paper uuid; mock uuid; series uuid; bhw uuid; cat_t uuid; cat_h uuid;
-  q1 uuid; q2 uuid; q3 uuid; pq1 uuid; pq2 uuid; qq1 uuid; qq2 uuid; bq1 uuid; bq2 uuid;
-  a1 uuid; a3 uuid; ma uuid;
-  wk date := (date_trunc('week', now()) - interval '7 days')::date;
-  d int;
-  sub uuid;
-  sp uuid;
-begin
-  perform public._admin();
-  if exists (select 1 from public.profiles where demo) then raise exception 'There’s a demo already. Remove it first, or use Reset.'; end if;
-  foreach k in array array['manager', 'tutor1', 'tutor2', 'tutor3', 'learner1', 'learner2', 'learner3', 'learner4', 'learner5', 'learner6', 'parent', 'student'] loop
-    v_id := (p_accounts ->> k)::uuid;
-    if v_id is null then
-      if k = 'student' then continue; end if;
-      raise exception 'The demo needs a % account.', k;
-    end if;
-    if not exists (select 1 from public.profiles p where p.id = v_id and p.role is null and p.email like 'demo-%'
-                     and p.created_at > now() - interval '1 hour') then
-      raise exception 'That isn’t a new demo account.';
-    end if;
-    update public.profiles set demo = true, demo_label = k where id = v_id;
-  end loop;
-
-  -- the centre: Grace runs it; three tutors teach in it; all approved, on a plan with room
-  update public.profiles set display_name = 'Grace Mwansa', timezone = 'Africa/Lusaka' where id = g;
-  update public.profiles set display_name = 'Mercy Tembo', timezone = 'Africa/Lusaka' where id = m;
-  update public.profiles set display_name = 'Daniel Okafor', timezone = 'Africa/Lusaka' where id = t;
-  update public.profiles set display_name = 'Joseph Lungu', timezone = 'Africa/Lusaka' where id = j;
-  update public.profiles set role = 'tutor', status = 'active', plan = 'custom', plan_learners = 50 where id in (g, m, t, j);
-  org := public._ensure_org(g);
-  update public.organisations set kind = 'centre', name = 'Riverside Tuition (demo)', join_code = public._new_org_code() where id = org;
-  delete from public.org_members where user_id in (m, t, j);
-  insert into public.org_members (org_id, user_id, role) values (org, m, 'tutor'), (org, t, 'tutor'), (org, j, 'tutor');
-
-  -- subjects and topics
-  insert into public.subjects (tutor_id, name, color, exam) values (m, 'IGCSE Maths', '#0E6B6B', 'cie:0607') returning id into maths;
-  insert into public.topics (tutor_id, subject_id, name, position) values (m, maths, 'Number', 1) returning id into t_num;
-  insert into public.topics (tutor_id, subject_id, name, position) values (m, maths, 'Algebra', 2) returning id into t_alg;
-  insert into public.topics (tutor_id, subject_id, name, position) values (m, maths, 'Geometry', 3) returning id into t_geo;
-  insert into public.topics (tutor_id, subject_id, name, position) values (m, maths, 'Statistics', 4) returning id into t_stat;
-  insert into public.subjects (tutor_id, name, color, exam) values (t, 'IGCSE Physics', '#2F5C9A', 'cie:0625') returning id into phys;
-  insert into public.topics (tutor_id, subject_id, name, position) values (t, phys, 'Motion and forces', 1) returning id into t_mot;
-  insert into public.topics (tutor_id, subject_id, name, position) values (t, phys, 'Electricity', 2) returning id into t_elec;
-  insert into public.subjects (tutor_id, name, color, exam) values (j, 'IGCSE Biology', '#3F7D3A', 'cie:0610') returning id into bio;
-  insert into public.topics (tutor_id, subject_id, name, position) values (j, bio, 'Cells', 1) returning id into t_cell;
-  insert into public.topics (tutor_id, subject_id, name, position) values (j, bio, 'Ecology', 2) returning id into t_eco;
-
-  -- learners: two for each tutor, in Lusaka
-  update public.profiles set role = 'learner', tutor_id = m, timezone = 'Africa/Lusaka', display_name = 'Chipo Banda' where id = l1;
-  update public.profiles set role = 'learner', tutor_id = m, timezone = 'Africa/Lusaka', display_name = 'Tendai Moyo' where id = l2;
-  update public.profiles set role = 'learner', tutor_id = t, timezone = 'Africa/Lusaka', display_name = 'Amara Phiri' where id = l3;
-  update public.profiles set role = 'learner', tutor_id = t, timezone = 'Africa/Lusaka', display_name = 'Kofi Mensah' where id = l4;
-  update public.profiles set role = 'learner', tutor_id = j, timezone = 'Africa/Lusaka', display_name = 'Natasha Mwale' where id = l5;
-  update public.profiles set role = 'learner', tutor_id = j, timezone = 'Africa/Lusaka', display_name = 'Mwila Zulu' where id = l6;
-  insert into public.learner_subjects (learner_id, subject_id, tutor_id)
-  values (l1, maths, m), (l2, maths, m), (l3, phys, t), (l4, phys, t), (l5, bio, j), (l6, bio, j);
-  -- exams in the reports' countdown
-  insert into public.learner_reports (learner_id, tutor_id, exam_name, exam_date)
-  select x, tt, 'IGCSE (May/June)', make_date(extract(year from now() + interval '6 months')::int, 5, 4)
-    from (values (l1, m), (l2, m), (l3, t), (l4, t), (l5, j), (l6, j)) v (x, tt)
-  on conflict (learner_id) do update set tutor_id = excluded.tutor_id, exam_name = excluded.exam_name, exam_date = excluded.exam_date;
-
-  -- a class each
-  insert into public.classes (tutor_id, name, subject_id) values (m, 'Year 10 maths', maths) returning id into y10;
-  insert into public.class_members (class_id, learner_id) values (y10, l1), (y10, l2);
-  insert into public.classes (tutor_id, name, subject_id) values (t, 'Year 11 physics', phys) returning id into y11;
-  insert into public.class_members (class_id, learner_id) values (y11, l3), (y11, l4);
-  insert into public.classes (tutor_id, name, subject_id) values (j, 'Year 9 biology', bio) returning id into y9;
-  insert into public.class_members (class_id, learner_id) values (y9, l5), (y9, l6);
-
-  -- Mercy's teaching plan: this week is algebra
-  insert into public.teaching_plans (tutor_id, subject_id, kind, starts_on, ends_on, items)
-  values (m, maths, 'week', date_trunc('week', now())::date - 7, date_trunc('week', now())::date + 20, jsonb_build_array(
-    jsonb_build_object('label', 'Last week', 'starts_on', date_trunc('week', now())::date - 7, 'ends_on', date_trunc('week', now())::date - 1, 'topics', jsonb_build_array('Number')),
-    jsonb_build_object('label', 'This week', 'starts_on', date_trunc('week', now())::date, 'ends_on', date_trunc('week', now())::date + 6, 'topics', jsonb_build_array('Algebra')),
-    jsonb_build_object('label', 'Next week', 'starts_on', date_trunc('week', now())::date + 7, 'ends_on', date_trunc('week', now())::date + 13, 'topics', jsonb_build_array('Geometry'))));
-
-  -- Mercy's homework for Year 10: Chipo handed it in and has it back, marked; Tendai hasn't started
-  insert into public.assignments (tutor_id, kind, title, instructions_md, subject_id, topic_id, class_id, visibility, due_at)
-  values (m, 'homework', 'Simultaneous equations', 'Show your working for each one.', maths, t_alg, y10, 'visible', now() + interval '3 days')
-  returning id into hw;
-  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
-  values (hw, m, 1, 'numeric', 'Solve $2x + 3 = 11$. What is $x$?', 1, t_alg) returning id into q1;
-  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
-  values (hw, m, 2, 'numeric', '$x + y = 10$ and $x - y = 4$. What is $x$?', 2, t_alg) returning id into q2;
-  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, options, marks, topic_id)
-  values (hw, m, 3, 'mcq', 'Which pair solves $x + 2y = 5$ and $x - y = 2$?', '["x = 1, y = 2", "x = 3, y = 1", "x = 2, y = 3"]', 1, t_alg) returning id into q3;
-  insert into public.question_keys (question_id, tutor_id, answer, solution_md) values
-    (q1, m, '{"value": "4"}', '$2x = 8$, so $x = 4$.'),
-    (q2, m, '{"value": "7"}', 'Add the equations: $2x = 14$, so $x = 7$.'),
-    (q3, m, '{"choice": 1}', 'Subtract: $3y = 3$, so $y = 1$ and $x = 3$.');
-  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, time_spent_sec, score, max_score, released, released_at, feedback_md)
-  values (hw, l1, m, 'returned', now() - interval '26 hours', now() - interval '25 hours', 1260, 3, 4, true, now() - interval '20 hours',
-          'Good work, Chipo. Question 2: add the two equations first, then $x$ falls out.')
-  returning id into a1;
-  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer, auto_marks, marks, feedback_md) values
-    (a1, q1, l1, m, '{"value": "4"}', 1, 1, null),
-    (a1, q2, l1, m, '{"value": "6"}', 0, 1, 'Right method, one slip at the end: $14 \div 2 = 7$.'),
-    (a1, q3, l1, m, '{"choice": 1}', 1, 1, null);
-
-  -- lesson notes for the class, and a weekly lesson
-  insert into public.lessons (tutor_id, title, body_md, subject_id, topic_id, class_id, visibility)
-  values (m, 'Simultaneous equations: elimination', E'## Elimination\n\nAdd or subtract the equations so one letter disappears.\n\n**Example:** $x + y = 10$ and $x - y = 4$. Adding gives $2x = 14$, so $x = 7$ and $y = 3$.',
-          maths, t_alg, y10, 'visible');
-  insert into public.lesson_series (tutor_id, title, learner_ids, class_id, weekday, start_time, timezone, duration_min, starts_on)
-  values (m, 'Year 10 maths', array[l1, l2], y10, extract(dow from current_date + 1)::int, '16:00', 'Africa/Lusaka', 60, current_date + 1)
-  returning id into series;
-  perform public._fill_series(series);
-
-  -- a mock: Chipo's grade is back (the boundaries stay Mercy's own)
-  insert into public.grade_boundaries (tutor_id, exam, session, option_label, max_mark, grades)
-  values (m, 'cie:0607', 'June 2025', 'Extended', 100,
-          '[{"grade": "A*", "min": 80}, {"grade": "A", "min": 70}, {"grade": "B", "min": 60}, {"grade": "C", "min": 50}, {"grade": "D", "min": 40}, {"grade": "E", "min": 30}]');
-  insert into public.mocks (tutor_id, title, subject_id, exam) values (m, 'Term 1 mock', maths, 'cie:0607') returning id into mock;
-  insert into public.assignments (tutor_id, kind, title, subject_id, class_id, visibility, mock_id, mock_position, time_limit_min)
-  values (m, 'test', 'Term 1 mock · Paper 2', maths, y10, 'visible', mock, 1, 90) returning id into paper;
-  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
-  values (paper, m, 1, 'short', 'Number and algebra (section A)', 25, t_num) returning id into pq1;
-  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
-  values (paper, m, 2, 'short', 'Geometry and statistics (section B)', 25, t_geo) returning id into pq2;
-  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, time_spent_sec, score, max_score, released, released_at)
-  values (paper, l1, m, 'returned', now() - interval '4 days', now() - interval '4 days' + interval '85 minutes', 5100, 34, 50, true, now() - interval '3 days')
-  returning id into ma;
-  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer, marks) values
-    (ma, pq1, l1, m, '{"text": "(answers written on paper)"}', 19),
-    (ma, pq2, l1, m, '{"text": "(answers written on paper)"}', 15);
-
-  -- the gradebook: Year 10 maths counts tests 60% and homework 40%, Chipo's predicted grade is shared with her, and two
-  -- pieces due on the same day next week show as a clash on the assessment calendar
-  insert into public.grade_categories (class_id, name, weight, position) values (y10, 'Tests', 60, 1) returning id into cat_t;
-  insert into public.grade_categories (class_id, name, weight, position) values (y10, 'Homework', 40, 2) returning id into cat_h;
-  update public.assignments set category_id = cat_h where id = hw;
-  update public.assignments set category_id = cat_t where id = paper;
-  insert into public.predicted_grades (class_id, learner_id, grade, note, shared, by_id)
-  values (y10, l1, 'A', 'Strong on algebra. More geometry practice before the exams.', true, m);
-  insert into public.assignments (tutor_id, kind, title, instructions_md, subject_id, topic_id, class_id, visibility, due_at, category_id, time_limit_min)
-  values (m, 'test', 'Algebra test', 'Forty minutes, in class.', maths, t_alg, y10, 'visible', date_trunc('day', now()) + interval '8 days 9 hours', cat_t, 40);
-  insert into public.assignments (tutor_id, kind, title, instructions_md, subject_id, topic_id, class_id, visibility, due_at, category_id, assessment)
-  values (m, 'homework', 'Statistics project', 'A survey of your own, written up.', maths, t_stat, y10, 'visible',
-          date_trunc('day', now()) + interval '8 days 15 hours', cat_h, 'summative');
-
-  -- Daniel's Year 11 physics: a quiz Amara has handed in, waiting for him to mark
-  insert into public.assignments (tutor_id, kind, title, subject_id, topic_id, class_id, visibility, due_at)
-  values (t, 'quiz', 'Speed, distance and time', phys, t_mot, y11, 'visible', now() + interval '2 days') returning id into quiz;
-  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
-  values (quiz, t, 1, 'numeric', 'A cyclist travels 120 m in 20 s. What is their speed in m/s?', 1, t_mot) returning id into qq1;
-  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
-  values (quiz, t, 2, 'short', 'Explain why a ball thrown upwards slows down.', 2, t_mot) returning id into qq2;
-  insert into public.question_keys (question_id, tutor_id, answer) values (qq1, t, '{"value": "6"}'), (qq2, t, '{}');
-  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, time_spent_sec, score, max_score)
-  values (quiz, l3, t, 'submitted', now() - interval '3 hours', now() - interval '2 hours', 640, null, 3) returning id into a3;
-  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer, auto_marks) values
-    (a3, qq1, l3, t, '{"value": "6"}', 1),
-    (a3, qq2, l3, t, '{"text": "Gravity pulls it down, against the way it is moving, so it loses speed."}', null);
-
-  -- Joseph's Year 9 biology: homework nobody has started yet (try Nudge), and notes
-  insert into public.assignments (tutor_id, kind, title, instructions_md, subject_id, topic_id, class_id, visibility, due_at)
-  values (j, 'homework', 'Cells and organelles', 'Label the diagram in your book, then answer these.', bio, t_cell, y9, 'visible', now() + interval '5 days')
-  returning id into bhw;
-  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, options, marks, topic_id)
-  values (bhw, j, 1, 'mcq', 'Where does respiration happen?', '["Nucleus", "Mitochondria", "Cell wall"]', 1, t_cell) returning id into bq1;
-  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
-  values (bhw, j, 2, 'short', 'Name two things a plant cell has that an animal cell doesn’t.', 2, t_cell) returning id into bq2;
-  insert into public.question_keys (question_id, tutor_id, answer) values (bq1, j, '{"choice": 1}'), (bq2, j, '{}');
-  insert into public.lessons (tutor_id, title, body_md, subject_id, topic_id, class_id, visibility)
-  values (j, 'Plant and animal cells', E'## What every cell has\n\nA cell membrane, cytoplasm, a nucleus and mitochondria.\n\n**Plant cells also have** a cell wall, chloroplasts and a large vacuole.',
-          bio, t_cell, y9, 'visible');
-
-  -- messages between Mercy and Chipo
-  insert into public.comments (tutor_id, learner_id, author_id, body, created_at) values
-    (m, l1, l1, 'I got stuck on question 2. Do I add or take away?', now() - interval '27 hours'),
-    (m, l1, m, 'Add them: the $y$s cancel out. Then try it again!', now() - interval '26 hours');
-
-  -- time studied over the last week
-  for d in 0..6 loop
-    insert into public.activity (learner_id, tutor_id, kind, subject_id, seconds, day) values
-      (l1, m, 'study', maths, 1200 + d * 180, current_date - d),
-      (l2, m, 'study', maths, case when d % 2 = 0 then 900 else 0 end, current_date - d),
-      (l3, t, 'study', phys, 1500, current_date - d),
-      (l4, t, 'study', phys, case when d < 3 then 600 else 0 end, current_date - d),
-      (l5, j, 'study', bio, case when d between 1 and 4 then 1100 else 0 end, current_date - d),
-      (l6, j, 'study', bio, case when d = 2 then 700 else 0 end, current_date - d);
-  end loop;
-  delete from public.activity where seconds = 0 and learner_id in (l1, l2, l3, l4, l5, l6);
-
-  -- Chipo's mum, Ruth: a parent account with last week's report, approved by Mercy
-  update public.profiles set role = 'parent', display_name = 'Ruth Banda', timezone = 'Africa/Lusaka' where id = par;
-  insert into public.parent_links (parent_id, learner_id, tutor_id) values (par, l1, m);
-  insert into public.parent_reports (tutor_id, learner_id, week_start, status, data, comment, next_week, sent_at, sent_via)
-  values (m, l1, wk, 'sent', public._report_numbers(m, l1, wk::timestamptz, (wk + 7)::timestamptz),
-          'Chipo worked steadily this week and her algebra is getting much stronger.', 'More practice with elimination, then the mock review.',
-          now() - interval '2 days', 'parent');
-
-  -- a student on their own (a test student: they never pay), studying the first open subject (0607 if there is one)
-  if stu is not null then
-    if c is null then raise exception 'Pick the content account first (Admin → Students), or make the demo without a student.'; end if;
-    select id into sub from public.subjects where tutor_id = c
-     order by (catalogue = 'cambridge:igcse:0607') desc, live desc, position, created_at limit 1;
-    update public.profiles
-       set role = 'learner', tutor_id = c, self_learner = true, test_student = true, display_name = 'Lina Haddad', timezone = 'Africa/Lusaka',
-           grade = 10, country = 'Zambia', trial_until = now() + interval '7 days', study_board = 'Cambridge', study_level = 'IGCSE',
-           exam_date = make_date(extract(year from now() + interval '6 months')::int, 5, 1), exam_label = 'May/June',
-           study_hours = 4, study_goal_min = 34, plan_start = current_date, setup_done = true
-     where id = stu;
-    if sub is not null then insert into public.learner_subjects (learner_id, subject_id, tutor_id) values (stu, sub, c) on conflict do nothing; end if;
-    insert into public.parent_links (parent_id, learner_id, tutor_id) values (par, stu, c) on conflict do nothing;
-  end if;
-
-  -- the class stream: the manager tells every class at once (pinned), and Mercy asks Year 10 maths a question the class sees
-  if to_regclass('public.class_posts') is not null then
-    v_id := gen_random_uuid();
-    insert into public.class_posts (class_id, group_id, author_id, body_md, replies, pinned, visible_from, notified_at)
-    select x, v_id, g, 'Half term starts on Friday. Enjoy the break, and keep your streak going!', 'off', true, now() - interval '2 days', now()
-      from unnest(array[y10, y11, y9]) x;
-    insert into public.class_posts (class_id, group_id, author_id, body_md, replies, visible_from, notified_at)
-    values (y10, gen_random_uuid(), m, 'Which topic should we go over again before the mock? Reply below.', 'class', now() - interval '1 day', now())
-    returning id into sp;
-    insert into public.class_post_replies (post_id, author_id, body, created_at) values
-      (sp, l1, 'Simultaneous equations, please', now() - interval '20 hours'),
-      (sp, l2, 'Same, and the graph questions', now() - interval '18 hours'),
-      (sp, m, 'Good idea. We’ll start with those on Monday.', now() - interval '17 hours');
-  end if;
-
-  -- running the centre: a five-period day, each class two or three times a week, registers for the last two weeks
-  -- (Tendai late once, Kofi absent once, Mwila excused once), and a few positives and a concern
-  if to_regclass('public.timetable_slots') is not null then
-    -- their years (the grade is a year lower: Year 10 = Grade 9), for attendance and behaviour by year
-    update public.profiles set grade = case when id in (l1, l2) then 9 when id in (l3, l4) then 10 else 8 end where id in (l1, l2, l3, l4, l5, l6);
-    insert into public.school_periods (org_id, name, starts, ends, position) values
-      (org, 'Period 1', '08:30', '09:30', 1), (org, 'Period 2', '09:30', '10:30', 2), (org, 'Period 3', '10:50', '11:50', 3),
-      (org, 'Period 4', '11:50', '12:50', 4), (org, 'Period 5', '13:40', '14:40', 5);
-    insert into public.timetable_slots (org_id, class_id, weekday, period_id, room, teacher_id)
-    select org, x.cls, x.wd, sp2.id, x.room, x.tch
-      from (values (y10, 1, 1, '12', m), (y10, 3, 2, '12', m), (y10, 5, 1, '12', m), (y11, 2, 3, 'Lab 2', t), (y11, 4, 1, 'Lab 2', t),
-                   (y9, 1, 4, 'Lab 1', j), (y9, 3, 5, 'Lab 1', j)) x (cls, wd, pos, room, tch)
-      join public.school_periods sp2 on sp2.org_id = org and sp2.position = x.pos;
-    insert into public.attendance (place_id, slot_id, class_id, day, label, learner_id, status, minutes_late, marked_by, marked_at)
-    select org, s.id, s.class_id, s.dd::date, cl.name || ' · ' || pp.name, cm.learner_id,
-           case when cm.learner_id = l4 and s.n = 2 then 'absent' when cm.learner_id = l2 and s.n = 1 then 'late'
-                when cm.learner_id = l6 and s.n = 3 then 'excused' else 'present' end,
-           case when cm.learner_id = l2 and s.n = 1 then 8 end, s.teacher_id, s.dd + pp.starts + interval '5 minutes'
-      from (select ts.*, gs.dd, row_number() over (partition by ts.class_id order by gs.dd desc) as n
-              from public.timetable_slots ts
-              cross join generate_series(current_date - 14, current_date - 1, interval '1 day') gs (dd)
-             where ts.org_id = org and extract(isodow from gs.dd)::int = ts.weekday) s
-      join public.school_periods pp on pp.id = s.period_id
-      join public.classes cl on cl.id = s.class_id
-      join public.class_members cm on cm.class_id = s.class_id;
-    insert into public.behaviour_types (org_id, kind, name, points, position) values
-      (org, 'positive', 'Great work', 1, 1), (org, 'positive', 'Effort', 1, 2), (org, 'positive', 'Helping others', 1, 3),
-      (org, 'positive', 'Taking part', 1, 4), (org, 'concern', 'Homework not done', 1, 5), (org, 'concern', 'Not ready to learn', 1, 6),
-      (org, 'concern', 'Disrupting others', 1, 7), (org, 'concern', 'Unkind to others', 2, 8);
-    insert into public.behaviour (place_id, learner_id, class_id, type_id, kind, label, points, comment, staff_note, by_id, created_at)
-    select org, x.who, x.cls, bt.id, bt.kind, bt.name, bt.points, x.cmt, x.note, x.giver, now() - x.ago
-      from (values (l1, y10, 'Great work', 'Lovely working out on simultaneous equations', null::text, m, interval '1 day'),
-                   (l2, y10, 'Helping others', 'Helped Chipo with the graph questions', null, m, interval '3 days'),
-                   (l3, y11, 'Effort', null, null, t, interval '2 days'),
-                   (l4, y11, 'Homework not done', 'The circuits worksheet', 'Second time this half term; we talked after class', t, interval '4 days'),
-                   (l5, y9, 'Taking part', 'Great questions in the cells lesson', null, j, interval '1 day')) x (who, cls, nm, cmt, note, giver, ago)
-      join public.behaviour_types bt on bt.org_id = org and bt.name = x.nm;
-  end if;
-  -- planners (part 2): Mercy's units for Year 10 maths, the one they're in now shared with the class
-  if to_regclass('public.units') is not null then
-    insert into public.units (class_id, title, starts, ends, summary, objectives, assessment, reflection, shared, created_by, updated_by)
-    values (y10, 'Quadratics', current_date - 35, current_date - 8, 'Expanding, factorising and solving quadratic equations.',
-            E'Factorise quadratics\nSolve by factorising and by the formula\nSketch the graph', 'End-of-unit test (40 marks)',
-            'The formula went well; spend longer on completing the square next time.', true, m, m),
-           (y10, 'Simultaneous equations', current_date - 7, current_date + 14, 'Solving two equations together, by algebra and with graphs.',
-            E'Solve by elimination and substitution\nSolve one linear and one quadratic\nRead solutions from a graph',
-            'Homework each week, and a short quiz at the end', null, true, m, m),
-           (y10, 'Vectors', current_date + 15, current_date + 40, 'Adding, scaling and using vectors in geometry.', null, null, null, true, m, m);
-  end if;
-  -- IB core: a CAS cohort for the Year 11s with Daniel as their adviser; Amara's football coaching is approved and
-  -- Kofi's beach clean-up is waiting for him
-  if to_regclass('public.core_cohorts') is not null then
-    declare
-      cas uuid;
-      pa uuid;
-      pb uuid;
-    begin
-      insert into public.core_cohorts (org_id, kind, title, session, deadlines, created_by)
-      values (org, 'cas', 'CAS, class of 2027', 'May 2027',
-              jsonb_build_array(jsonb_build_object('key', 'i1', 'label', 'First interview', 'due', current_date - 10),
-                                jsonb_build_object('key', 'plan', 'label', 'CAS project plan', 'due', current_date + 12),
-                                jsonb_build_object('key', 'i2', 'label', 'Second interview', 'due', current_date + 60)), g)
-      returning id into cas;
-      insert into public.core_projects (cohort_id, learner_id, supervisor_id) values (cas, l3, t) returning id into pa;
-      insert into public.core_projects (cohort_id, learner_id, supervisor_id) values (cas, l4, t) returning id into pb;
-      insert into public.core_entries (project_id, kind, author_id, title, body, day, strands, outcomes, hours, status, feedback, feedback_by, feedback_at, created_at)
-      values (pa, 'experience', l3, 'Coaching the under-10s football team', 'Every Saturday morning. I plan the drills and keep the little ones on task.',
-              current_date - 40, '{A,S}', '{2,4,5}', 18, 'approved', 'A real commitment. Write a reflection on what changed for you.', t, now() - interval '20 days',
-              now() - interval '30 days'),
-             (pb, 'experience', l4, 'Beach clean-up with the eco club', 'We collected 40 bags of rubbish and sorted what could be recycled.',
-              current_date - 6, '{S}', '{5,6}', 4, 'waiting', null, null, null, now() - interval '5 days');
-      insert into public.core_entries (project_id, kind, author_id, body, milestone, minutes, created_at)
-      values (pa, 'interview', t, 'Talked about balancing CAS with exams. Amara wants to start a coding club as the CAS project.', 'i1', 20, now() - interval '9 days');
-    end;
-  end if;
-  -- report polish: Riverside's own look, and a Term 1 report for Year 10 maths that was proofread and sent out (so the
-  -- report and Chipo's transcript show it)
-  if to_regclass('public.report_brands') is not null then
-    declare
-      tr uuid;
-    begin
-      insert into public.report_brands (org_id, colour, address, contact, head_name, head_title, footer, updated_by)
-      values (org, '#1F3A5F', '14 Riverside Road, Lusaka', '+260 97 000 0000 · office@riverside.example', 'Grace Mwansa', 'Centre manager',
-              'Riverside Tuition: small classes, big steps.', g);
-      insert into public.report_rounds (org_id, title, starts, ends, due, scale, effort, class_ids, status, published_at, created_by, proofing)
-      values (org, 'Term 1 report', current_date - 70, current_date - 5, current_date - 7, 'letters', true, array[y10], 'published', now() - interval '4 days', g, true)
-      returning id into tr;
-      insert into public.report_entries (round_id, learner_id, class_id, grade, effort, comment, done, by_id, check_state, checked_by, checked_at)
-      values (tr, l1, y10, 'A', 1, 'Chipo works carefully and explains her steps clearly. Next term: more practice with geometry.', true, m, 'checked', g, now() - interval '5 days'),
-             (tr, l2, y10, 'C', 2, 'Tendai has made good progress with algebra. He should hand homework in on time to keep it up.', true, m, 'checked', g, now() - interval '5 days');
-      insert into public.report_overall (round_id, learner_id, comment, by_id)
-      values (tr, l1, 'A strong first term, Chipo. Keep asking questions.', g);
-    end;
-  end if;
-
-  -- school office basics: three homerooms with a morning register (Kofi missed one; Chipo was off ill, and her mum said
-  -- so), Daniel is head of Year 11 (Grade 10), what the office keeps about three learners, and Ruth's note about a dentist
-  -- appointment next week, waiting for the office
-  if to_regclass('public.absence_reports') is not null then
-    declare
-      fa uuid;
-      fb uuid;
-      fc uuid;
-      ill date;
-      gone date;
-    begin
-      update public.org_members set years = '{10}' where org_id = org and user_id = t;
-      update public.organisations set daily_registers = 1, am_at = '08:15' where id = org;
-      insert into public.classes (tutor_id, name, homeroom) values (m, 'Form 10M', true) returning id into fa;
-      insert into public.class_members (class_id, learner_id) values (fa, l1), (fa, l2);
-      insert into public.classes (tutor_id, name, homeroom) values (t, 'Form 11D', true) returning id into fb;
-      insert into public.class_members (class_id, learner_id) values (fb, l3), (fb, l4);
-      insert into public.classes (tutor_id, name, homeroom) values (j, 'Form 9L', true) returning id into fc;
-      insert into public.class_members (class_id, learner_id) values (fc, l5), (fc, l6);
-      select max(dd)::date into ill from generate_series(current_date - 9, current_date - 4, interval '1 day') dd where extract(isodow from dd) <= 5;
-      select max(dd)::date into gone from generate_series(current_date - 3, current_date - 1, interval '1 day') dd where extract(isodow from dd) <= 5;
-      insert into public.attendance (place_id, class_id, day, part, label, learner_id, status, marked_by, marked_at)
-      select org, cm.class_id, dd::date, 'am', cl.name || ' · morning register', cm.learner_id,
-             case when cm.learner_id = l1 and dd::date = ill then 'excused' when cm.learner_id = l4 and dd::date = gone then 'absent' else 'present' end,
-             case when cm.class_id = fa then m when cm.class_id = fb then t else j end, dd::date + time '08:20'
-        from generate_series(current_date - 14, current_date - 1, interval '1 day') dd
-        join public.class_members cm on cm.class_id in (fa, fb, fc)
-        join public.classes cl on cl.id = cm.class_id
-       where extract(isodow from dd) <= 5;
-      insert into public.student_records (place_id, learner_id, student_no, birth_date, home_language, address, contacts, allergies, dietary, photos,
-                                          going_home, office_note, updated_by)
-      values (org, l1, 'RT-0412', make_date(extract(year from now())::int - 15, 3, 14), 'English, Bemba', '22 Mulungushi Road, Lusaka',
-              jsonb_build_array(jsonb_build_object('name', 'Ruth Banda', 'relation', 'Mother', 'phone', '+260 97 111 2233', 'collect', true),
-                                jsonb_build_object('name', 'Peter Banda', 'relation', 'Father', 'phone', '+260 96 444 5566', 'collect', true)),
-              'Peanuts (she carries an adrenaline pen)', 'No nuts', true, 'Collected by her mum or dad', 'Spare adrenaline pen kept in the office.', g);
-      insert into public.student_records (place_id, learner_id, student_no, contacts, support, photos, going_home, updated_by)
-      values (org, l3, 'RT-0388', jsonb_build_array(jsonb_build_object('name', 'Grace Phiri', 'relation', 'Aunt', 'phone', '+260 95 222 7788')),
-              'Dyslexia: coloured overlays and a little extra time help. Reading aloud is fine if she offers.', false, 'Takes the school bus', g);
-      insert into public.student_records (place_id, learner_id, student_no, medical, photos, updated_by)
-      values (org, l4, 'RT-0391', 'Asthma: his inhaler is in his bag.', true, g);
-      insert into public.absence_reports (place_id, learner_id, by_id, by_parent, starts, ends, part, at_time, reason, note, status, reply, decided_by, decided_at, created_at)
-      values (org, l1, par, true, ill, ill, 'day', null, 'ill', 'A fever since last night.', 'accepted', 'Get well soon, Chipo!', g, ill + time '09:00', ill + time '07:10'),
-             (org, l1, par, true, current_date + 8, current_date + 8, 'late', '10:30', 'medical', 'Dentist at 9; she’ll be in by 10:30.', 'waiting', null, null, null, now() - interval '3 hours');
-    end;
-  end if;
-
-  -- parents, more: Ruth and Mercy talking about Chipo's algebra, Ruth's note to the office, parents' meetings next week
-  -- (Ruth has a time with Mercy), and Chipo's portfolio (her poster, her simultaneous equations, and Mercy's pick)
-  if to_regclass('public.portfolio_items') is not null then
-    declare
-      th uuid;
-      ev uuid;
-      md date;
-      tz text;
-      pi uuid;
-    begin
-      insert into public.family_threads (learner_id, parent_id, place_id, staff_id, started_by, last_at, created_at)
-      values (l1, par, org, m, par, now() - interval '20 hours', now() - interval '2 days') returning id into th;
-      insert into public.family_messages (thread_id, author_id, body, created_at) values
-        (th, par, 'Hello Mrs Tembo, Chipo found last week’s algebra homework hard. Is there anything we can do at home to help?', now() - interval '2 days'),
-        (th, m, 'Thank you for asking! Ten minutes a day on simultaneous equations will make a real difference. I’ve set her a short practice on StudyBridge, and we can talk more at the parents’ meetings.', now() - interval '20 hours');
-      insert into public.family_reads (thread_id, user_id, seen_at) values (th, par, now() - interval '2 days'), (th, m, now() - interval '20 hours');
-      insert into public.family_threads (learner_id, parent_id, place_id, to_office, started_by, last_at, created_at)
-      values (l1, par, org, true, par, now() - interval '3 hours', now() - interval '5 hours') returning id into th;
-      insert into public.family_messages (thread_id, author_id, body, created_at) values
-        (th, par, 'Chipo has a new adrenaline pen. I’ll drop the spare one at the office tomorrow morning.', now() - interval '5 hours'),
-        (th, g, 'Thank you, Mrs Banda. We’ll keep it with her care plan in the office.', now() - interval '3 hours');
-      insert into public.family_reads (thread_id, user_id, seen_at) values (th, par, now() - interval '5 hours'), (th, g, now() - interval '3 hours');
-
-      tz := public._place_tz(org);
-      select min(dd)::date into md from generate_series(current_date + 7, current_date + 13, interval '1 day') dd where extract(isodow from dd) = 4;
-      insert into public.meeting_events (place_id, created_by, title, note, how, location, slot_min, gap_min, closes_at, status, told_at, created_at)
-      values (org, g, 'Term 1 parents’ meetings', 'Ten minutes with each of your child’s teachers. Come to the hall, or meet by video from home.',
-              'choice', 'The main hall', 10, 0, public._series_start(md - 1, '00:00', tz), 'open', now() - interval '1 day', now() - interval '1 day')
-      returning id into ev;
-      insert into public.meeting_times (event_id, teacher_id, starts_at, ends_at, room)
-      select ev, x, public._series_start(md, '16:00', tz), public._series_start(md, '18:00', tz), r from (values (m, 'Table 1'), (t, 'Table 2'), (j, 'Table 3')) v(x, r);
-      insert into public.meeting_bookings (event_id, teacher_id, learner_id, parent_id, booked_by, starts_at, ends_at, how, parent_note)
-      values (ev, m, l1, par, par, public._series_start(md, '16:20', tz), public._series_start(md, '16:30', tz), 'in_person', 'How is she getting on with algebra?');
-
-      insert into public.portfolio_items (learner_id, added_by, title, body, class_id, places, created_at)
-      values (l1, l1, 'My fractions poster', 'I made this to explain adding fractions with different denominators. The hardest part was the drawings!',
-              y10, array[org], now() - interval '6 days') returning id into pi;
-      insert into public.portfolio_comments (item_id, place_id, author_id, body, created_at)
-      values (pi, org, m, 'Lovely, clear poster, Chipo. Could we put it on the class wall?', now() - interval '5 days'),
-             (pi, org, l1, 'Yes please!', now() - interval '5 days' + interval '2 hours');
-      insert into public.portfolio_items (learner_id, added_by, title, body, attempt_id, snapshot, class_id, places, created_at)
-      values (l1, l1, 'Simultaneous equations', 'I nearly had them all. Next time I’ll check my last step.', a1,
-              jsonb_build_object('title', 'Simultaneous equations', 'kind', 'homework', 'subject', 'IGCSE Maths', 'score', 3, 'max', 4,
-                                 'at', now() - interval '25 hours', 'from', 'Riverside Tuition (demo)'), y10, array[org], now() - interval '18 hours');
-      insert into public.portfolio_items (learner_id, added_by, place_id, title, body, class_id, places, by_teacher, created_at)
-      values (l1, m, org, 'Teacher’s pick: explaining tree diagrams', 'Chipo explained tree diagrams to her group so clearly that two of them got every probability question right.',
-              y10, array[org], true, now() - interval '3 days');
-    end;
-  end if;
-
-  perform public._admin_log('demo_made', null, jsonb_build_object('accounts', p_accounts));
-  return public.admin_demo();
-end $$;
-
--- Open a demo account: a fresh password for it (only ever a demo account), which the Owner's app signs in with
-create or replace function public.admin_demo_open(p_user uuid) returns jsonb
-language plpgsql security definer set search_path = public as $$
-declare p public.profiles; pw text := encode(extensions.gen_random_bytes(18), 'hex');
-begin
-  perform public._admin();
-  select * into p from public.profiles where id = p_user and demo;
-  if p.id is null then raise exception 'That isn’t a demo account.'; end if;
-  update auth.users set encrypted_password = extensions.crypt(pw, extensions.gen_salt('bf')) where id = p_user;
-  return jsonb_build_object('id', p.id, 'email', p.email, 'password', pw, 'role', p.role, 'name', p.display_name);
-end $$;
-
--- Remove the demo: its accounts and everything in them
-create or replace function public.admin_demo_remove() returns int
-language plpgsql security definer set search_path = public as $$
-declare n int;
-begin
-  perform public._admin();
-  -- parents' meetings and stopped parents belong to the demo centre, not to an account
-  if to_regclass('public.meeting_events') is not null then
-    execute 'delete from public.meeting_events where place_id in (select m.org_id from public.org_members m join public.profiles p on p.id = m.user_id where p.demo)'
-         || ' or place_id in (select id from public.profiles where demo)';
-    execute 'delete from public.family_blocks where place_id in (select m.org_id from public.org_members m join public.profiles p on p.id = m.user_id where p.demo)';
-  end if;
-  delete from auth.users where id in (select id from public.profiles where demo);
-  get diagnostics n = row_count;
-  -- and any demo sign-ups left half-made (the app stopped before they were filled in)
-  delete from auth.users where id in (select id from public.profiles where role is null and email like 'demo-%@gostudybridge.com');
-  delete from public.profiles where demo; -- (if the account itself had already gone)
-  perform public._admin_log('demo_removed', null, jsonb_build_object('accounts', n));
-  return n;
-end $$;
+-- The demo (Admin → Demo, the Owner only) is near the end of this file, in "The demo school": it fills in every feature,
+-- so it comes after them all.
 
 -- =====================================================================
 -- The new tutor Home (22 Oct 2026): one card per learner (their streak, last mark back, latest mock grade, weeks to
@@ -21839,6 +21346,981 @@ begin
     execute format('grant execute on function public.%s to authenticated', f);
   end loop;
 end $$;
+
+-- =====================================================================
+-- The demo school (14 Dec 2026; Aaryan: "go"; it replaces the 22 Oct demo centre). For the Owner only: Mopane Ridge
+-- International School (demo), a pretend international school in Lusaka with the PYP, MYP, IGCSE and the IB Diploma,
+-- made of fake accounts with something in every part of StudyBridge, so every kind of user can be tried on a laptop or a
+-- phone. The app makes the accounts (plain sign-ups with throwaway passwords, emails demo-<who>-<random>@gostudybridge.com),
+-- then admin_demo_build fills them in. Demo accounts are fenced off: marked profiles.demo, never in Admin's numbers or
+-- lists, never emailed, and the Owner opens them with a fresh password made here (only ever for a demo account). Remove
+-- deletes them and everything in them. It sits here, after every feature, because it fills them all in.
+-- Who's who: Grace Mwansa (head, doesn't teach), Samuel Chanda (IB coordinator, teaches TOK), Esther Mulenga (school
+-- office), Mercy Tembo (maths: IGCSE and DP), Daniel Okafor (sciences, head of Grade 9), Priya Nair (MYP English),
+-- Thandiwe Mbewe (Grade 4, PYP), Peter Mumba (a private chemistry tutor outside the school); learners Mapalo Banda and
+-- Leo Sakala (Grade 4), Aisha Patel and Tomas Kunda (Grade 8), Chipo Banda, Tendai Moyo and Kofi Mensah (Year 10,
+-- IGCSE), Amara Phiri and Kabwe Zulu (DP1); parents Ruth Banda (Chipo and Mapalo) and Joseph Phiri (Amara); and Lina
+-- Haddad, a student on her own.
+-- =====================================================================
+create or replace function public._demo_labels() returns text[]
+language sql immutable as $$
+  select array['head', 'coordinator', 'office', 'maths', 'science', 'english', 'pyp', 'tutor',
+               'pyp1', 'pyp2', 'myp1', 'myp2', 'igcse1', 'igcse2', 'igcse3', 'dp1', 'dp2', 'parent', 'parent2', 'student']
+$$;
+
+-- Admin → Demo: the demo accounts (if made) and whether a student on their own can be part of it
+create or replace function public.admin_demo() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  perform public._admin();
+  return jsonb_build_object(
+    'accounts', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'label', p.demo_label, 'role', p.role, 'name', p.display_name, 'email', p.email)
+                           order by array_position(public._demo_labels(), p.demo_label), p.display_name)
+                          from public.profiles p where p.demo), '[]'),
+    'made_at', (select min(created_at) from public.profiles where demo),
+    'content', public._studybridge_account() is not null);
+end $$;
+
+-- Fill in the accounts the app just made. p_accounts: {label: id} for every label in _demo_labels() ("student" is
+-- optional). Each must be a brand-new account with no role yet and a demo address.
+create or replace function public.admin_demo_build(p_accounts jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  k text;
+  v_id uuid;
+  -- staff
+  hd uuid := (p_accounts ->> 'head')::uuid;
+  co uuid := (p_accounts ->> 'coordinator')::uuid;
+  ofc uuid := (p_accounts ->> 'office')::uuid;
+  ma uuid := (p_accounts ->> 'maths')::uuid;
+  sc uuid := (p_accounts ->> 'science')::uuid;
+  en uuid := (p_accounts ->> 'english')::uuid;
+  py uuid := (p_accounts ->> 'pyp')::uuid;
+  pt uuid := (p_accounts ->> 'tutor')::uuid;
+  -- learners, parents and the student on her own
+  k1 uuid := (p_accounts ->> 'pyp1')::uuid;
+  k2 uuid := (p_accounts ->> 'pyp2')::uuid;
+  m1 uuid := (p_accounts ->> 'myp1')::uuid;
+  m2 uuid := (p_accounts ->> 'myp2')::uuid;
+  i1 uuid := (p_accounts ->> 'igcse1')::uuid;
+  i2 uuid := (p_accounts ->> 'igcse2')::uuid;
+  i3 uuid := (p_accounts ->> 'igcse3')::uuid;
+  d1 uuid := (p_accounts ->> 'dp1')::uuid;
+  d2 uuid := (p_accounts ->> 'dp2')::uuid;
+  p1 uuid := (p_accounts ->> 'parent')::uuid;
+  p2 uuid := (p_accounts ->> 'parent2')::uuid;
+  stu uuid := (p_accounts ->> 'student')::uuid;
+  c uuid := public._studybridge_account();
+  org uuid;
+  tz text := 'Africa/Lusaka';
+  -- days (the school's own clock)
+  today date := (now() at time zone 'Africa/Lusaka')::date;
+  wk0 date;
+  nd date;
+  ill date;
+  gone date;
+  lateday date;
+  md date;
+  tue date;
+  thu date;
+  sat date;
+  -- subjects and topics
+  s_igm uuid; s_dpm uuid; s_phy uuid; s_bio uuid; s_eng uuid; s_tok uuid; s_pyp uuid; s_chem uuid;
+  t_num uuid; t_alg uuid; t_geo uuid; t_stat uuid; t_fun uuid; t_calc uuid; t_mot uuid; t_elec uuid; t_cell uuid; t_mol uuid;
+  t_pers uuid; t_poet uuid; t_uoi uuid; t_pmat uuid; t_stoi uuid; t_kk uuid;
+  -- classes
+  c_y10m uuid; c_dpm uuid; c_y10p uuid; c_dpb uuid; c_g8e uuid; c_tok uuid; c_g4 uuid; h_10 uuid; h_dp uuid; h_8 uuid;
+  -- work
+  hw uuid; q1 uuid; q2 uuid; q3 uuid; a_chipo uuid; a_tendai uuid; n_alg uuid; n_geo uuid;
+  mock uuid; paper uuid; pq1 uuid; pq2 uuid; cat_t uuid; cat_h uuid;
+  fq uuid; fq1 uuid; fqa uuid; fq_ids uuid[]; fq_vars jsonb;
+  ct uuid; cq1 uuid; cq2 uuid; cq3 uuid; ca1 uuid; ca2 uuid;
+  lab uuid; lq uuid; la1 uuid; la2 uuid; g1 uuid; g2 uuid;
+  etest uuid; quiz uuid; zq1 uuid; zq2 uuid; za uuid;
+  enz uuid; eq uuid; ea1 uuid; ea2 uuid;
+  rub uuid; letter uuid; lq1 uuid; le1 uuid; le2 uuid;
+  tech uuid; pas uuid;
+  mkt uuid; kq1 uuid; kq2 uuid; ka uuid;
+  chw uuid; hq1 uuid; hq2 uuid; hq3 uuid; ha uuid;
+  u_sim uuid;
+  series uuid;
+  sp uuid;
+  th uuid;
+  ev uuid;
+  pi uuid;
+  r1 uuid; r2 uuid; r3 uuid;
+  cas uuid; ee uuid; tok uuid; cp uuid; pa uuid; pb uuid;
+  lp_slot uuid; lp_day date;
+  s record;
+  v_cover uuid;
+  v_week int;
+  sub uuid;
+  wk date;
+  d int;
+begin
+  perform public._admin();
+  if exists (select 1 from public.profiles where demo) then raise exception 'There’s a demo already. Remove it first, or use Reset.'; end if;
+  foreach k in array public._demo_labels() loop
+    v_id := (p_accounts ->> k)::uuid;
+    if v_id is null then
+      if k = 'student' then continue; end if;
+      raise exception 'The demo needs a % account.', k;
+    end if;
+    if not exists (select 1 from public.profiles p where p.id = v_id and p.role is null and p.email like 'demo-%'
+                     and p.created_at > now() - interval '3 hours') then
+      raise exception 'That isn’t a new demo account.';
+    end if;
+    update public.profiles set demo = true, demo_label = k where id = v_id;
+  end loop;
+
+  wk0 := today - (extract(isodow from today)::int - 1);
+  nd := case when extract(isodow from today) <= 5 then today else wk0 + 7 end;
+  select max(x)::date into ill from generate_series(today - 10, today - 7, interval '1 day') x where extract(isodow from x) <= 5;
+  select max(x)::date into lateday from generate_series(today - 6, today - 4, interval '1 day') x where extract(isodow from x) <= 5;
+  select max(x)::date into gone from generate_series(today - 3, today - 1, interval '1 day') x where extract(isodow from x) <= 5;
+  select min(x)::date into md from generate_series(today + 7, today + 13, interval '1 day') x where extract(isodow from x) = 4;
+  select min(x)::date into tue from generate_series(today + 1, today + 7, interval '1 day') x where extract(isodow from x) = 2;
+  select min(x)::date into thu from generate_series(today, today + 6, interval '1 day') x where extract(isodow from x) = 4;
+  select min(x)::date into sat from generate_series(today, today + 6, interval '1 day') x where extract(isodow from x) = 6;
+  wk := wk0 - 7;
+
+  -- ---------------------------------------------------------------- the people
+  update public.profiles p set display_name = x.nm, timezone = tz
+    from (values (hd, 'Grace Mwansa'), (co, 'Samuel Chanda'), (ofc, 'Esther Mulenga'), (ma, 'Mercy Tembo'), (sc, 'Daniel Okafor'),
+                 (en, 'Priya Nair'), (py, 'Thandiwe Mbewe'), (pt, 'Peter Mumba'), (k1, 'Mapalo Banda'), (k2, 'Leo Sakala'),
+                 (m1, 'Aisha Patel'), (m2, 'Tomas Kunda'), (i1, 'Chipo Banda'), (i2, 'Tendai Moyo'), (i3, 'Kofi Mensah'),
+                 (d1, 'Amara Phiri'), (d2, 'Kabwe Zulu'), (p1, 'Ruth Banda'), (p2, 'Joseph Phiri')) x (id, nm)
+   where p.id = x.id;
+  update public.profiles set role = 'tutor', status = 'active', plan = 'custom', plan_learners = 50, level = 'plus',
+         paid_until = now() + interval '1 year'
+   where id in (hd, co, ofc, ma, sc, en, py, pt);
+
+  -- the school: Grace runs it; Samuel is a manager too (the IB coordinator); Esther is the office; a two-week timetable,
+  -- a morning and an afternoon register, paid for the year
+  org := public._ensure_org(hd);
+  update public.organisations
+     set kind = 'school', name = 'Mopane Ridge International School (demo)', join_code = public._new_org_code(), timezone = tz,
+         billing = 'centre', level = 'plus', paid_until = now() + interval '1 year', ab_weeks = true, ab_monday = wk0, ab_first = 1,
+         daily_registers = 2, am_at = '07:45', pm_at = '13:00', parents_message = 'teachers'
+   where id = org;
+  delete from public.org_members where user_id in (co, ofc, ma, sc, en, py);
+  insert into public.org_members (org_id, user_id, role) values
+    (org, co, 'manager'), (org, ofc, 'office'), (org, ma, 'tutor'), (org, sc, 'tutor'), (org, en, 'tutor'), (org, py, 'tutor');
+  update public.org_members set years = '{9}' where org_id = org and user_id = sc; -- head of Grade 9 (Year 10)
+
+  -- learners: each with their form tutor as their main teacher; Amara also has Peter, a private tutor outside the school
+  -- (their grades: Grade 4, Grade 8, Year 10 = Grade 9, DP1 = Grade 11)
+  update public.profiles p set role = 'learner', timezone = tz, school_id = org, school_ok = true, grade = x.g, tutor_id = x.t
+    from (values (k1, 4, py), (k2, 4, py), (m1, 8, en), (m2, 8, en), (i1, 9, ma), (i2, 9, ma), (i3, 9, ma), (d1, 11, sc), (d2, 11, sc)) x (id, g, t)
+   where p.id = x.id;
+  update public.profiles set role = 'parent', timezone = tz where id in (p1, p2);
+
+  -- ---------------------------------------------------------------- subjects, topics and classes
+  insert into public.subjects (tutor_id, name, color, exam) values (ma, 'IGCSE Mathematics', '#0E6B6B', 'cie:0607') returning id into s_igm;
+  insert into public.topics (tutor_id, subject_id, name, position) values (ma, s_igm, 'Number', 1) returning id into t_num;
+  insert into public.topics (tutor_id, subject_id, name, position) values (ma, s_igm, 'Algebra', 2) returning id into t_alg;
+  insert into public.topics (tutor_id, subject_id, name, position) values (ma, s_igm, 'Geometry', 3) returning id into t_geo;
+  insert into public.topics (tutor_id, subject_id, name, position) values (ma, s_igm, 'Statistics', 4) returning id into t_stat;
+  insert into public.subjects (tutor_id, name, color, exam) values (ma, 'DP Maths: analysis and approaches SL', '#5B3E96', 'ib:math-aa') returning id into s_dpm;
+  insert into public.topics (tutor_id, subject_id, name, position) values (ma, s_dpm, 'Functions', 1) returning id into t_fun;
+  insert into public.topics (tutor_id, subject_id, name, position) values (ma, s_dpm, 'Calculus', 2) returning id into t_calc;
+  insert into public.subjects (tutor_id, name, color, exam) values (sc, 'IGCSE Physics', '#2F5C9A', 'cie:0625') returning id into s_phy;
+  insert into public.topics (tutor_id, subject_id, name, position) values (sc, s_phy, 'Motion and forces', 1) returning id into t_mot;
+  insert into public.topics (tutor_id, subject_id, name, position) values (sc, s_phy, 'Electricity', 2) returning id into t_elec;
+  insert into public.subjects (tutor_id, name, color, exam) values (sc, 'DP Biology SL', '#3F7D3A', 'ib:biology') returning id into s_bio;
+  insert into public.topics (tutor_id, subject_id, name, position) values (sc, s_bio, 'Cell biology', 1) returning id into t_cell;
+  insert into public.topics (tutor_id, subject_id, name, position) values (sc, s_bio, 'Molecular biology', 2) returning id into t_mol;
+  insert into public.subjects (tutor_id, name, color, myp_group) values (en, 'MYP Language and literature', '#B5532B', 'language_literature') returning id into s_eng;
+  insert into public.topics (tutor_id, subject_id, name, position) values (en, s_eng, 'Persuasive writing', 1) returning id into t_pers;
+  insert into public.topics (tutor_id, subject_id, name, position) values (en, s_eng, 'Poetry', 2) returning id into t_poet;
+  insert into public.subjects (tutor_id, name, color) values (co, 'Theory of Knowledge', '#6B4E2E') returning id into s_tok;
+  insert into public.topics (tutor_id, subject_id, name, position) values (co, s_tok, 'Knowledge and the knower', 1) returning id into t_kk;
+  insert into public.subjects (tutor_id, name, color) values (py, 'Grade 4 (PYP)', '#B7791F') returning id into s_pyp;
+  insert into public.topics (tutor_id, subject_id, name, position) values (py, s_pyp, 'Units of inquiry', 1) returning id into t_uoi;
+  insert into public.topics (tutor_id, subject_id, name, position) values (py, s_pyp, 'Mathematics', 2) returning id into t_pmat;
+  insert into public.subjects (tutor_id, name, color, exam) values (pt, 'IB Chemistry SL', '#8E44AD', 'ib:chemistry') returning id into s_chem;
+  insert into public.topics (tutor_id, subject_id, name, position) values (pt, s_chem, 'Stoichiometry', 1) returning id into t_stoi;
+
+  insert into public.learner_subjects (learner_id, subject_id, tutor_id) values
+    (i1, s_igm, ma), (i2, s_igm, ma), (i3, s_igm, ma), (i1, s_phy, sc), (i2, s_phy, sc), (i3, s_phy, sc),
+    (d1, s_dpm, ma), (d2, s_dpm, ma), (d1, s_bio, sc), (d2, s_bio, sc), (d1, s_tok, co), (d2, s_tok, co),
+    (m1, s_eng, en), (m2, s_eng, en), (k1, s_pyp, py), (k2, s_pyp, py), (d1, s_chem, pt);
+  insert into public.learner_links (learner_id, tutor_id) values (d1, pt);
+  -- Amara lets Peter see her school marks (marks, mock grades, topics and study time; never her work or messages)
+  insert into public.learner_shares (learner_id, place_id) values (d1, public._place_of(pt));
+  -- exams in the countdowns
+  insert into public.learner_reports (learner_id, tutor_id, exam_name, exam_date)
+  select x, tt, nm, dt from (values
+    (i1, ma, 'IGCSE (May/June)', make_date(extract(year from now() + interval '17 months')::int, 5, 4)),
+    (i2, ma, 'IGCSE (May/June)', make_date(extract(year from now() + interval '17 months')::int, 5, 4)),
+    (i3, ma, 'IGCSE (May/June)', make_date(extract(year from now() + interval '17 months')::int, 5, 4)),
+    (d1, sc, 'IB Diploma (May)', make_date(extract(year from now() + interval '17 months')::int, 5, 1)),
+    (d2, sc, 'IB Diploma (May)', make_date(extract(year from now() + interval '17 months')::int, 5, 1))) v (x, tt, nm, dt)
+  on conflict (learner_id) do update set tutor_id = excluded.tutor_id, exam_name = excluded.exam_name, exam_date = excluded.exam_date;
+
+  insert into public.classes (tutor_id, name, subject_id) values (ma, 'Year 10 IGCSE Maths', s_igm) returning id into c_y10m;
+  insert into public.classes (tutor_id, name, subject_id) values (ma, 'DP1 Maths AA SL', s_dpm) returning id into c_dpm;
+  insert into public.classes (tutor_id, name, subject_id) values (sc, 'Year 10 IGCSE Physics', s_phy) returning id into c_y10p;
+  insert into public.classes (tutor_id, name, subject_id) values (sc, 'DP1 Biology SL', s_bio) returning id into c_dpb;
+  insert into public.classes (tutor_id, name, subject_id) values (en, 'Grade 8 Language and literature', s_eng) returning id into c_g8e;
+  insert into public.classes (tutor_id, name, subject_id) values (co, 'DP1 Theory of Knowledge', s_tok) returning id into c_tok;
+  insert into public.classes (tutor_id, name, subject_id, homeroom) values (py, 'Grade 4T', s_pyp, true) returning id into c_g4;
+  insert into public.classes (tutor_id, name, homeroom) values (ma, 'Form 10M', true) returning id into h_10;
+  insert into public.classes (tutor_id, name, homeroom) values (sc, 'Form DP1', true) returning id into h_dp;
+  insert into public.classes (tutor_id, name, homeroom) values (en, 'Form 8N', true) returning id into h_8;
+  insert into public.class_members (class_id, learner_id) values
+    (c_y10m, i1), (c_y10m, i2), (c_y10m, i3), (c_y10p, i1), (c_y10p, i2), (c_y10p, i3), (h_10, i1), (h_10, i2), (h_10, i3),
+    (c_dpm, d1), (c_dpm, d2), (c_dpb, d1), (c_dpb, d2), (c_tok, d1), (c_tok, d2), (h_dp, d1), (h_dp, d2),
+    (c_g8e, m1), (c_g8e, m2), (h_8, m1), (h_8, m2), (c_g4, k1), (c_g4, k2);
+
+  -- ---------------------------------------------------------------- the school year, the day and the timetable
+  insert into public.school_dates (org_id, kind, name, starts, ends) values
+    (org, 'term', 'Term 1', wk0 - 91, wk0 + 18), (org, 'holiday', 'Mid-term break', wk0 - 49, wk0 - 45),
+    (org, 'term', 'Term 2', wk0 + 35, wk0 + 123), (org, 'term', 'Term 3', wk0 + 140, wk0 + 224);
+  insert into public.school_periods (org_id, name, starts, ends, position) values
+    (org, 'Period 1', '08:00', '09:00', 1), (org, 'Period 2', '09:00', '10:00', 2), (org, 'Period 3', '10:20', '11:20', 3),
+    (org, 'Period 4', '11:20', '12:20', 4), (org, 'Period 5', '13:10', '14:10', 5);
+  -- (week: 0 every week, 1 Week A, 2 Week B; this week is Week A)
+  insert into public.timetable_slots (org_id, class_id, weekday, period_id, room, teacher_id, week)
+  select org, x.cls, x.wd, sp2.id, x.room, x.tch, x.wkk
+    from (values (c_y10m, 1, 1, 'M2', ma, 0), (c_y10m, 3, 2, 'M2', ma, 0), (c_y10m, 5, 3, 'M2', ma, 1), (c_y10m, 5, 4, 'M2', ma, 2),
+                 (c_dpm, 2, 1, 'M2', ma, 0), (c_dpm, 4, 3, 'M2', ma, 0),
+                 (c_y10p, 1, 2, 'Lab 2', sc, 0), (c_y10p, 3, 3, 'Lab 2', sc, 0), (c_y10p, 4, 1, 'Lab 2', sc, 0),
+                 (c_dpb, 2, 3, 'Lab 1', sc, 0), (c_dpb, 5, 1, 'Lab 1', sc, 0),
+                 (c_g8e, 1, 3, 'E4', en, 0), (c_g8e, 3, 1, 'E4', en, 0), (c_g8e, 5, 2, 'E4', en, 1),
+                 (c_tok, 3, 4, 'Library', co, 0),
+                 (c_g4, 1, 1, 'G4', py, 0), (c_g4, 2, 1, 'G4', py, 0), (c_g4, 3, 1, 'G4', py, 0), (c_g4, 4, 1, 'G4', py, 0),
+                 (c_g4, 5, 1, 'G4', py, 0), (c_g4, 2, 3, 'G4', py, 0), (c_g4, 4, 3, 'G4', py, 0)) x (cls, wd, pos, room, tch, wkk)
+    join public.school_periods sp2 on sp2.org_id = org and sp2.position = x.pos;
+
+  -- Daniel is away on the next school day: his lessons are covered by whoever is free then (or cancelled), and one of
+  -- Priya's moves room
+  insert into public.staff_away (org_id, teacher_id, starts, ends, note, set_by) values (org, sc, nd, nd, 'Science teachers’ training day', ofc);
+  v_week := public._school_week(org, nd);
+  for s in select ts.* from public.timetable_slots ts where ts.org_id = org and ts.teacher_id = sc and public._slot_on(ts.id, nd) loop
+    select x into v_cover from unnest(array[co, en, ma]) x
+     where not exists (select 1 from public.timetable_slots o where o.org_id = org and o.teacher_id = x and o.weekday = s.weekday
+                          and o.period_id = s.period_id and (o.week = 0 or o.week = v_week))
+     limit 1;
+    insert into public.timetable_changes (org_id, slot_id, day, cover_id, cancelled, note, set_by, set_at)
+    values (org, s.id, nd, v_cover, v_cover is null, case when v_cover is null then 'Nobody free: read chapter 5 in the library'
+                                                          else 'Work is on the class page: the practice questions on circuits' end, ofc, now());
+  end loop;
+  insert into public.timetable_changes (org_id, slot_id, day, room, note, set_by, set_at)
+  select org, ts.id, nd, 'Library', 'E4’s projector is being fixed', ofc, now()
+    from public.timetable_slots ts where ts.org_id = org and ts.teacher_id = en and public._slot_on(ts.id, nd)
+   order by ts.weekday limit 1;
+
+  -- lesson registers for the last two weeks (Kofi was off on the last school day with no word why; Chipo was off ill and
+  -- her mum said so; Tendai was late once), except Priya's latest, still to take
+  insert into public.attendance (place_id, slot_id, class_id, day, label, learner_id, status, minutes_late, marked_by, marked_at)
+  select org, s2.id, s2.class_id, s2.dd, cl.name || ' · ' || pp.name, cm.learner_id,
+         case when cm.learner_id = i3 and s2.dd = gone then 'absent' when cm.learner_id = i1 and s2.dd = ill then 'excused'
+              when cm.learner_id = i2 and s2.dd = lateday and pp.position <= 2 then 'late' else 'present' end,
+         case when cm.learner_id = i2 and s2.dd = lateday and pp.position <= 2 then 8 end,
+         s2.teacher_id, s2.dd + pp.starts + interval '5 minutes'
+    from (select ts.*, gs.dd::date as dd, row_number() over (partition by ts.class_id order by gs.dd desc) as n
+            from public.timetable_slots ts
+           cross join generate_series(today - 14, today - 1, interval '1 day') gs (dd)
+           where ts.org_id = org and public._slot_on(ts.id, gs.dd::date)) s2
+    join public.school_periods pp on pp.id = s2.period_id
+    join public.classes cl on cl.id = s2.class_id
+    join public.class_members cm on cm.class_id = s2.class_id
+   where not (s2.class_id = c_g8e and s2.n = 1);
+  -- the morning and afternoon registers, in each homeroom (and this morning's, on a school day: Mapalo is off, her mum has
+  -- told the office; Tomas isn't in and nobody has said why)
+  insert into public.attendance (place_id, class_id, day, part, label, learner_id, status, minutes_late, marked_by, marked_at)
+  select org, cm.class_id, dd::date, pt2, cl.name || case when pt2 = 'am' then ' · morning register' else ' · afternoon register' end, cm.learner_id,
+         case when cm.learner_id = i3 and dd::date = gone then 'absent' when cm.learner_id = i1 and dd::date = ill then 'excused'
+              when cm.learner_id = i2 and dd::date = lateday and pt2 = 'am' then 'late' else 'present' end,
+         case when cm.learner_id = i2 and dd::date = lateday and pt2 = 'am' then 10 end,
+         cl.tutor_id, dd::date + case when pt2 = 'am' then time '07:50' else time '13:05' end
+    from generate_series(today - 14, today - 1, interval '1 day') dd
+    cross join unnest(array['am', 'pm']) pt2
+    join public.class_members cm on cm.class_id in (h_10, h_dp, h_8, c_g4)
+    join public.classes cl on cl.id = cm.class_id
+   where extract(isodow from dd) <= 5 and public._school_open(org, dd::date);
+  if extract(isodow from today) <= 5 then
+    insert into public.attendance (place_id, class_id, day, part, label, learner_id, status, marked_by, marked_at)
+    select org, cm.class_id, today, 'am', cl.name || ' · morning register', cm.learner_id,
+           case when cm.learner_id in (k1, m2) then 'absent' else 'present' end, cl.tutor_id, now()
+      from public.class_members cm join public.classes cl on cl.id = cm.class_id
+     where cm.class_id in (h_10, h_dp, h_8, c_g4);
+  end if;
+
+  -- behaviour: the school's list, and points from the last week (a staff note stays with staff)
+  insert into public.behaviour_types (org_id, kind, name, points, position) values
+    (org, 'positive', 'Great work', 1, 1), (org, 'positive', 'Effort', 1, 2), (org, 'positive', 'Helping others', 1, 3),
+    (org, 'positive', 'Taking part', 1, 4), (org, 'concern', 'Homework not done', 1, 5), (org, 'concern', 'Not ready to learn', 1, 6),
+    (org, 'concern', 'Disrupting others', 1, 7), (org, 'concern', 'Unkind to others', 2, 8);
+  insert into public.behaviour (place_id, learner_id, class_id, type_id, kind, label, points, comment, staff_note, by_id, created_at)
+  select org, x.who, x.cls, bt.id, bt.kind, bt.name, bt.points, x.cmt, x.note, x.giver, now() - x.ago
+    from (values (i1, c_y10m, 'Great work', 'Lovely working out on simultaneous equations', null::text, ma, interval '1 day'),
+                 (i2, c_y10m, 'Helping others', 'Helped Kofi with the graph questions', null, ma, interval '3 days'),
+                 (d1, c_dpb, 'Effort', 'A careful enzymes practical', null, sc, interval '2 days'),
+                 (i3, c_y10p, 'Homework not done', 'The circuits worksheet', 'Second time this half term; we talked after class', sc, interval '4 days'),
+                 (m1, c_g8e, 'Taking part', 'Great questions about persuasive language', null, en, interval '1 day'),
+                 (m2, c_g8e, 'Great work', 'A strong opening to his council letter', null, en, interval '6 days'),
+                 (k1, c_g4, 'Helping others', 'Helped Leo set up our market stall', null, py, interval '2 days'),
+                 (k2, c_g4, 'Not ready to learn', null, 'Tired; he mentioned late nights. Keep an eye on it.', py, interval '5 days')) x (who, cls, nm, cmt, note, giver, ago)
+    join public.behaviour_types bt on bt.org_id = org and bt.name = x.nm;
+  -- Learner Profile notes
+  insert into public.profile_notes (place_id, learner_id, class_id, attribute, note, by_id, created_at) values
+    (org, k1, c_g4, 'Caring', 'Made sure everyone had a turn at the market stall', py, now() - interval '2 days'),
+    (org, k2, c_g4, 'Inquirers', 'Asked brilliant questions about where our food comes from', py, now() - interval '4 days'),
+    (org, m1, c_g8e, 'Communicators', 'Explained her argument clearly to the whole class', en, now() - interval '3 days'),
+    (org, d2, c_tok, 'Thinkers', 'A sharp question about AI and what counts as knowing', co, now() - interval '1 day');
+
+  -- ---------------------------------------------------------------- Mercy: Year 10 IGCSE maths
+  insert into public.teaching_plans (tutor_id, subject_id, kind, starts_on, ends_on, items)
+  values (ma, s_igm, 'week', wk0 - 7, wk0 + 20, jsonb_build_array(
+    jsonb_build_object('label', 'Last week', 'starts_on', wk0 - 7, 'ends_on', wk0 - 1, 'topics', jsonb_build_array('Number')),
+    jsonb_build_object('label', 'This week', 'starts_on', wk0, 'ends_on', wk0 + 6, 'topics', jsonb_build_array('Algebra')),
+    jsonb_build_object('label', 'Next week', 'starts_on', wk0 + 7, 'ends_on', wk0 + 13, 'topics', jsonb_build_array('Geometry'))));
+  insert into public.grade_categories (class_id, name, weight, position) values (c_y10m, 'Tests', 60, 1) returning id into cat_t;
+  insert into public.grade_categories (class_id, name, weight, position) values (c_y10m, 'Homework', 40, 2) returning id into cat_h;
+  insert into public.class_grading (class_id, counts, scale, scale_name, show_learners, updated_by)
+  values (c_y10m, 'all', '[{"grade": "A*", "min": 80}, {"grade": "A", "min": 70}, {"grade": "B", "min": 60}, {"grade": "C", "min": 50}, {"grade": "D", "min": 40}, {"grade": "E", "min": 30}]',
+          'IGCSE', true, ma);
+
+  -- homework, now past its due date: Chipo's is marked and back, Tendai handed in a day late (waiting for Mercy), Kofi hasn't
+  -- started (try Nudge on Home); hand-ins close in a few days, late work loses 20% a day
+  insert into public.assignments (tutor_id, kind, title, instructions_md, subject_id, topic_id, class_id, visibility, due_at, category_id, late_rule)
+  values (ma, 'homework', 'Simultaneous equations', 'Show your working for each one.', s_igm, t_alg, c_y10m, 'visible', now() - interval '30 hours', cat_h,
+          '{"per_day": 20, "max": 60}')
+  returning id into hw;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (hw, ma, 1, 'numeric', 'Solve $2x + 3 = 11$. What is $x$?', 1, t_alg) returning id into q1;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (hw, ma, 2, 'numeric', '$x + y = 10$ and $x - y = 4$. What is $x$?', 2, t_alg) returning id into q2;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, options, marks, topic_id)
+  values (hw, ma, 3, 'mcq', 'Which pair solves $x + 2y = 5$ and $x - y = 2$?', '["x = 1, y = 2", "x = 3, y = 1", "x = 2, y = 3"]', 1, t_alg) returning id into q3;
+  insert into public.question_keys (question_id, tutor_id, answer, solution_md) values
+    (q1, ma, '{"value": "4"}', '$2x = 8$, so $x = 4$.'),
+    (q2, ma, '{"value": "7"}', 'Add the equations: $2x = 14$, so $x = 7$.'),
+    (q3, ma, '{"choice": 1}', 'Subtract: $3y = 3$, so $y = 1$ and $x = 3$.');
+  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, time_spent_sec, score, max_score, released, released_at, feedback_md)
+  values (hw, i1, ma, 'returned', now() - interval '51 hours', now() - interval '50 hours', 1260, 3, 4, true, now() - interval '20 hours',
+          'Good work, Chipo. Question 2: add the two equations first, then $x$ falls out.')
+  returning id into a_chipo;
+  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer, auto_marks, marks, feedback_md) values
+    (a_chipo, q1, i1, ma, '{"value": "4"}', 1, 1, null),
+    (a_chipo, q2, i1, ma, '{"value": "6"}', 0, 1, 'Right method, one slip at the end: $14 \div 2 = 7$.'),
+    (a_chipo, q3, i1, ma, '{"choice": 1}', 1, 1, null);
+  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, time_spent_sec, max_score, late_days)
+  values (hw, i2, ma, 'submitted', now() - interval '7 hours', now() - interval '6 hours', 1500, 4, 1) returning id into a_tendai;
+  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer, auto_marks) values
+    (a_tendai, q1, i2, ma, '{"value": "4"}', 1), (a_tendai, q2, i2, ma, '{"value": "7"}', 2), (a_tendai, q3, i2, ma, '{"choice": 0}', 0);
+  update public.assignments set closes_at = due_at + interval '4 days' where id = hw;
+
+  -- notes in the order the class works through them (Geometry opens once the Algebra notes are read and its homework started)
+  insert into public.lessons (tutor_id, title, body_md, subject_id, topic_id, class_id, visibility)
+  values (ma, 'Simultaneous equations: elimination', E'## Elimination\n\nAdd or subtract the equations so one letter disappears.\n\n**Example:** $x + y = 10$ and $x - y = 4$. Adding gives $2x = 14$, so $x = 7$ and $y = 3$.',
+          s_igm, t_alg, c_y10m, 'visible') returning id into n_alg;
+  insert into public.lessons (tutor_id, title, body_md, subject_id, topic_id, class_id, visibility)
+  values (ma, 'Angles in circles', E'## Three facts to learn\n\n1. The angle in a semicircle is $90°$.\n2. Angles in the same segment are equal.\n3. The angle at the centre is twice the angle at the edge.',
+          s_igm, t_geo, c_y10m, 'visible') returning id into n_geo;
+  insert into public.activity (learner_id, tutor_id, kind, ref_id, subject_id, topic_id, seconds, day)
+  values (i1, ma, 'lesson', n_alg, s_igm, t_alg, 420, today - 3);
+  insert into public.class_steps (class_id, topic_id, position, rule, updated_by) values
+    (c_y10m, t_num, 1, 'open', ma), (c_y10m, t_alg, 2, 'open', ma), (c_y10m, t_geo, 3, 'opened', ma), (c_y10m, t_stat, 4, 'open', ma);
+  insert into public.cards (tutor_id, learner_id, subject_id, topic_id, front_md, back_md, source, created_by) values
+    (ma, null, s_igm, t_alg, 'What does “eliminate” mean in simultaneous equations?', 'Add or subtract the equations so one letter disappears.', 'tutor', ma),
+    (ma, null, s_igm, t_alg, 'Solve $x + y = 7$, $x - y = 1$', '$x = 4$, $y = 3$', 'tutor', ma),
+    (ma, null, s_igm, t_geo, 'The angle in a semicircle is…', '$90°$', 'tutor', ma),
+    (ma, null, s_igm, t_num, 'Write $0.000\,45$ in standard form', '$4.5 \times 10^{-4}$', 'tutor', ma);
+
+  -- a mock: Chipo's grade is back (B), Tendai's too (C); the boundaries stay Mercy's own
+  insert into public.grade_boundaries (tutor_id, exam, session, option_label, max_mark, grades)
+  values (ma, 'cie:0607', 'June 2025', 'Extended', 100,
+          '[{"grade": "A*", "min": 80}, {"grade": "A", "min": 70}, {"grade": "B", "min": 60}, {"grade": "C", "min": 50}, {"grade": "D", "min": 40}, {"grade": "E", "min": 30}]');
+  insert into public.mocks (tutor_id, title, subject_id, exam) values (ma, 'Term 1 mock', s_igm, 'cie:0607') returning id into mock;
+  insert into public.assignments (tutor_id, kind, title, subject_id, class_id, visibility, mock_id, mock_position, time_limit_min, category_id)
+  values (ma, 'test', 'Term 1 mock · Paper 2', s_igm, c_y10m, 'visible', mock, 1, 90, cat_t) returning id into paper;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (paper, ma, 1, 'short', 'Number and algebra (section A)', 25, t_num) returning id into pq1;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (paper, ma, 2, 'short', 'Geometry and statistics (section B)', 25, t_geo) returning id into pq2;
+  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, time_spent_sec, score, max_score, released, released_at)
+  values (paper, i1, ma, 'returned', now() - interval '9 days', now() - interval '9 days' + interval '85 minutes', 5100, 34, 50, true, now() - interval '7 days')
+  returning id into v_id;
+  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer, marks) values
+    (v_id, pq1, i1, ma, '{"text": "(answers written on paper)"}', 19), (v_id, pq2, i1, ma, '{"text": "(answers written on paper)"}', 15);
+  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, time_spent_sec, score, max_score, released, released_at)
+  values (paper, i2, ma, 'returned', now() - interval '9 days', now() - interval '9 days' + interval '88 minutes', 5280, 26, 50, true, now() - interval '7 days')
+  returning id into v_id;
+  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer, marks) values
+    (v_id, pq1, i2, ma, '{"text": "(answers written on paper)"}', 15), (v_id, pq2, i2, ma, '{"text": "(answers written on paper)"}', 11);
+  insert into public.predicted_grades (class_id, learner_id, grade, note, shared, by_id) values
+    (c_y10m, i1, 'A', 'Strong on algebra. More geometry practice before the exams.', true, ma),
+    (c_y10m, i2, 'B', 'Could reach an A with steady homework.', false, ma);
+  -- two pieces due the same day next week: a clash on the assessment calendar (and with physics, a busy week)
+  insert into public.assignments (tutor_id, kind, title, instructions_md, subject_id, class_id, visibility, due_at, category_id, time_limit_min)
+  values (ma, 'test', 'Algebra test', 'Forty minutes, in class.', s_igm, c_y10m, 'visible', date_trunc('day', now()) + interval '8 days 9 hours', cat_t, 40);
+  insert into public.assignments (tutor_id, kind, title, instructions_md, subject_id, topic_id, class_id, visibility, due_at, category_id, assessment)
+  values (ma, 'homework', 'Statistics project', 'A survey of your own, written up.', s_igm, t_stat, c_y10m, 'visible',
+          date_trunc('day', now()) + interval '8 days 15 hours', cat_h, 'summative');
+  -- planner: the units, the one they're in now shared with the class; and next lesson's plan
+  insert into public.units (class_id, title, starts, ends, summary, objectives, assessment, reflection, shared, created_by, updated_by)
+  values (c_y10m, 'Quadratics', today - 35, today - 8, 'Expanding, factorising and solving quadratic equations.',
+          E'Factorise quadratics\nSolve by factorising and by the formula\nSketch the graph', 'End-of-unit test (40 marks)',
+          'The formula went well; spend longer on completing the square next time.', true, ma, ma),
+         (c_y10m, 'Vectors', today + 15, today + 40, 'Adding, scaling and using vectors in geometry.', null, null, null, true, ma, ma);
+  insert into public.units (class_id, title, starts, ends, summary, objectives, assessment, shared, created_by, updated_by)
+  values (c_y10m, 'Simultaneous equations', today - 7, today + 14, 'Solving two equations together, by algebra and with graphs.',
+          E'Solve by elimination and substitution\nSolve one linear and one quadratic\nRead solutions from a graph',
+          'Homework each week, and the algebra test', true, ma, ma) returning id into u_sim;
+  select ts.id, gs.dd::date into lp_slot, lp_day
+    from public.timetable_slots ts join public.school_periods pp on pp.id = ts.period_id
+   cross join generate_series(today, today + 14, interval '1 day') gs (dd)
+   where ts.class_id = c_y10m and public._slot_on(ts.id, gs.dd::date)
+   order by gs.dd, pp.position limit 1;
+  if lp_slot is not null then
+    insert into public.lesson_plans (slot_id, day, class_id, unit_id, objectives, activities, homework, resources, for_learners, notes, updated_by)
+    values (lp_slot, lp_day, c_y10m, u_sim, 'Solve a pair of equations where one is quadratic',
+            E'Starter: two quick elimination questions (5 min)\nTogether: substitute the line into the curve\nPairs: questions 1–6, then check with a graph',
+            'Exercise 7C, questions 1–6', 'Graph paper, mini whiteboards', 'Bring graph paper and a calculator', 'Tendai: sit near the front', ma);
+  end if;
+  -- an after-school revision club every Thursday, in person
+  insert into public.lesson_series (tutor_id, title, learner_ids, class_id, weekday, start_time, timezone, duration_min, starts_on, in_person, location)
+  values (ma, 'IGCSE maths revision club', array[i1, i2, i3], c_y10m, 4, '14:20', tz, 45, thu, true, 'Room M2') returning id into series;
+  perform public._fill_series(series);
+  -- office hours on Tuesdays and Thursdays; Amara has booked a time by video
+  insert into public.office_hours (teacher_id, weekday, starts, ends, slot_min, how, location) values
+    (ma, 2, '14:20', '15:20', 15, 'choice', 'Room M2'), (ma, 4, '15:10', '15:40', 15, 'choice', 'Room M2');
+  insert into public.sessions (tutor_id, title, starts_at, duration_min, learner_ids, in_person, office)
+  values (ma, 'Office hours', public._series_start(tue, '14:35', tz), 15, array[d1], false, true) returning id into v_id;
+  insert into public.office_bookings (teacher_id, learner_id, starts_at, ends_at, how, note, session_id)
+  values (ma, d1, public._series_start(tue, '14:35', tz), public._series_start(tue, '14:50', tz), 'video',
+          'Can we go over question 2 of the calculus test?', v_id);
+
+  -- ---------------------------------------------------------------- Mercy: DP1 maths
+  insert into public.class_grading (class_id, counts, scale, scale_name, show_learners, updated_by)
+  values (c_dpm, 'all', '[{"grade": "7", "min": 80}, {"grade": "6", "min": 68}, {"grade": "5", "min": 55}, {"grade": "4", "min": 45}, {"grade": "3", "min": 35}, {"grade": "2", "min": 20}, {"grade": "1", "min": 0}]',
+          'IB 1–7', true, ma);
+  -- a quick check with each learner's own numbers, and two of three questions picked from a pool
+  insert into public.assignments (tutor_id, kind, title, instructions_md, subject_id, topic_id, class_id, visibility, due_at, release_mode, pool_pick)
+  values (ma, 'quiz', 'Functions quick check', 'Everyone gets their own numbers, and two of the three pool questions.', s_dpm, t_fun, c_dpm, 'visible',
+          now() + interval '2 days', 'on_submit', '{"1": 2}') returning id into fq;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, options, marks, topic_id)
+  values (fq, ma, 1, 'numeric', 'For $f(x) = {a}x + {b}$, what is $f(3)$?',
+          '{"vars": [{"name": "a", "min": 2, "max": 9, "step": 1}, {"name": "b", "min": 1, "max": 12, "step": 1}]}', 1, t_fun) returning id into fq1;
+  insert into public.question_keys (question_id, tutor_id, answer, solution_md) values (fq1, ma, '{"formula": "3*a+b"}', 'Put $x = 3$ into the rule.');
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, options, marks, topic_id, pool) values
+    (fq, ma, 2, 'mcq', 'What is the domain of $f(x) = \sqrt{x - 2}$?', '["x ≥ 2", "x > 0", "all real numbers"]', 1, t_fun, 1),
+    (fq, ma, 3, 'mcq', 'Which is the inverse of $f(x) = 2x + 1$?', '["f⁻¹(x) = (x − 1)/2", "f⁻¹(x) = 2x − 1", "f⁻¹(x) = x/2 + 1"]', 1, t_fun, 1),
+    (fq, ma, 4, 'mcq', 'What is the range of $f(x) = x^2$?', '["f(x) ≥ 0", "f(x) > 0", "all real numbers"]', 1, t_fun, 1);
+  insert into public.question_keys (question_id, tutor_id, answer)
+  select q.id, ma, '{"choice": 0}' from public.questions q where q.assignment_id = fq and q.pool = 1;
+  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, time_spent_sec, released, released_at)
+  values (fq, d1, ma, 'returned', now() - interval '2 days', now() - interval '2 days' + interval '12 minutes', 700, true, now() - interval '2 days')
+  returning id, question_ids, vars into fqa, fq_ids, fq_vars;
+  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer, auto_marks, marks)
+  select fqa, q.id, d1, ma,
+         case when q.id = fq1 then jsonb_build_object('value', (3 * (fq_vars -> fq1::text ->> 'a')::numeric + (fq_vars -> fq1::text ->> 'b')::numeric)::text)
+              else k2x.answer end, q.marks, q.marks
+    from public.questions q join public.question_keys k2x on k2x.question_id = q.id
+   where q.assignment_id = fq and (fq_ids is null or q.id = any (fq_ids));
+  update public.attempts set score = (select coalesce(sum(marks), 0) from public.responses where attempt_id = fqa),
+         max_score = coalesce(max_score, (select coalesce(sum(marks), 0) from public.responses where attempt_id = fqa))
+   where id = fqa;
+  -- a calculus test, marked twice: Daniel's second marks on Amara's are back (one mark apart), Kabwe's are still with him
+  insert into public.assignments (tutor_id, kind, title, instructions_md, subject_id, topic_id, class_id, visibility, due_at, time_limit_min)
+  values (ma, 'test', 'Calculus test', 'Fifty minutes, no calculator for section A.', s_dpm, t_calc, c_dpm, 'visible', now() - interval '4 days', 50)
+  returning id into ct;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (ct, ma, 1, 'short', 'Differentiate $y = 3x^4 - 5x^2 + 7$.', 6, t_calc) returning id into cq1;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (ct, ma, 2, 'short', 'Find the stationary points of $y = x^3 - 3x$ and say what kind each one is.', 8, t_calc) returning id into cq2;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (ct, ma, 3, 'short', 'Find the area between $y = x^2$ and the $x$-axis from $x = 0$ to $x = 3$.', 6, t_calc) returning id into cq3;
+  insert into public.question_keys (question_id, tutor_id, answer, mark_scheme_md) values
+    (cq1, ma, '{}', '$12x^3 - 10x$: 3 marks each term'), (cq2, ma, '{}', 'Points (1, −2) min and (−1, 2) max; 2 marks each, 4 for the reasons'),
+    (cq3, ma, '{}', 'Integral 9: 2 for the integral, 2 for limits, 2 for the answer');
+  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, time_spent_sec, score, max_score)
+  values (ct, d1, ma, 'marked', now() - interval '4 days' - interval '50 minutes', now() - interval '4 days', 2950, 17, 20) returning id into ca1;
+  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer, marks) values
+    (ca1, cq1, d1, ma, '{"text": "dy/dx = 12x^3 - 10x"}', 6),
+    (ca1, cq2, d1, ma, '{"text": "dy/dx = 3x^2 - 3 = 0 so x = 1 or -1. At x = 1, y = -2, minimum. At x = -1, y = 2, maximum."}', 7),
+    (ca1, cq3, d1, ma, '{"text": "Area = [x^3/3] from 0 to 3 = 9 - 0 = 9, so 8 square units"}', 4);
+  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, time_spent_sec, max_score)
+  values (ct, d2, ma, 'submitted', now() - interval '4 days' - interval '48 minutes', now() - interval '4 days', 2880, 20) returning id into ca2;
+  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer) values
+    (ca2, cq1, d2, ma, '{"text": "12x^3 - 10x + 7"}'),
+    (ca2, cq2, d2, ma, '{"text": "x = 1 and x = -1. One is a max and one is a min."}'),
+    (ca2, cq3, d2, ma, '{"text": "x^3/3 = 9"}');
+  insert into public.second_marks (attempt_id, assignment_id, marker_id, asked_by, status, marks, total, note, created_at, done_at)
+  values (ca1, ct, sc, ma, 'done', jsonb_build_object(cq1::text, 6, cq2::text, 6, cq3::text, 4), 16,
+          'Question 2: the reasons for max and min aren’t shown, so I’d give 6.', now() - interval '3 days', now() - interval '1 day'),
+         (ca2, ct, sc, ma, 'asked', '{}', null, null, now() - interval '3 days', null);
+  insert into public.predicted_grades (class_id, learner_id, grade, note, shared, by_id) values
+    (c_dpm, d1, '6', 'A 7 is in reach with more exam practice.', true, ma), (c_dpm, d2, '5', 'Solid; needs to show reasons in calculus.', true, ma);
+  insert into public.final_grades (class_id, learner_id, term, grade, note, by_id) values (c_dpm, d1, 1, '6', 'Steady all term', ma);
+  insert into public.units (class_id, title, starts, ends, summary, objectives, shared, created_by, updated_by)
+  values (c_dpm, 'Functions and calculus', today - 30, today + 18, 'Functions, then how they change: differentiation and integration.',
+          E'Domain, range and inverses\nDifferentiate polynomials\nFind areas by integration', true, ma, ma);
+
+  -- ---------------------------------------------------------------- Daniel: Year 10 physics and DP biology
+  -- group work: Chipo handed in her group's lab report for both of them; Kofi (on his own) has two more days
+  insert into public.assignments (tutor_id, kind, title, instructions_md, subject_id, topic_id, class_id, visibility, due_at, groups)
+  values (sc, 'homework', 'Lab report: resistance of a wire', 'One report for your group: method, results table, graph and conclusion.',
+          s_phy, t_elec, c_y10p, 'visible', now() + interval '2 days', true) returning id into lab;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (lab, sc, 1, 'short', 'Write up your method, results and conclusion.', 6, t_elec) returning id into lq;
+  insert into public.question_keys (question_id, tutor_id, answer) values (lq, sc, '{}');
+  insert into public.work_groups (assignment_id, name, position) values (lab, 'Group 1', 1) returning id into g1;
+  insert into public.work_groups (assignment_id, name, position) values (lab, 'Group 2', 2) returning id into g2;
+  insert into public.work_group_members (assignment_id, group_id, learner_id) values (lab, g1, i1), (lab, g1, i2), (lab, g2, i3);
+  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, time_spent_sec, max_score)
+  values (lab, i1, sc, 'submitted', now() - interval '26 hours', now() - interval '25 hours', 2400, 6) returning id into la1;
+  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer) values
+    (la1, lq, i1, sc, '{"text": "We measured the current through a wire at five lengths from 20 cm to 100 cm with a 2 V supply. Resistance went up in a straight line with length, about 0.05 ohms per cm, so resistance is proportional to length."}');
+  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, max_score, group_copy_of)
+  values (lab, i2, sc, 'submitted', now() - interval '26 hours', now() - interval '25 hours', 6, la1) returning id into la2;
+  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer)
+  select la2, question_id, i2, tutor_id, answer from public.responses where attempt_id = la1;
+  insert into public.work_extensions (assignment_id, learner_id, due_at, set_by) values (lab, i3, now() + interval '4 days', sc);
+  -- a watched test (any browser, full screen) next week, with the exam room; Tendai has 25% extra time
+  insert into public.assignments (tutor_id, kind, title, instructions_md, subject_id, topic_id, class_id, visibility, due_at, time_limit_min,
+                                  lockdown, watched, leave_warnings)
+  values (sc, 'test', 'Electricity test', 'Forty minutes. It stays full screen; leaving it counts.', s_phy, t_elec, c_y10p, 'visible',
+          date_trunc('day', now()) + interval '6 days 8 hours', 40, true, true, 1) returning id into etest;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (etest, sc, 1, 'numeric', 'A 12 V battery drives 0.5 A through a lamp. What is the lamp’s resistance in ohms?', 2, t_elec) returning id into v_id;
+  insert into public.question_keys (question_id, tutor_id, answer) values (v_id, sc, '{"value": "24"}');
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (etest, sc, 2, 'short', 'Explain why lamps in a house are wired in parallel.', 3, t_elec) returning id into v_id;
+  insert into public.question_keys (question_id, tutor_id, answer) values (v_id, sc, '{}');
+  insert into public.access_arrangements (learner_id, place_id, extra_time_pct, extra_days, note, set_by)
+  values (i2, org, 25, 2, 'Reading support: a reader for long questions is fine.', ofc);
+  -- a quiz Kofi has handed in, waiting for Daniel
+  insert into public.assignments (tutor_id, kind, title, subject_id, topic_id, class_id, visibility, due_at)
+  values (sc, 'quiz', 'Speed, distance and time', s_phy, t_mot, c_y10p, 'visible', now() + interval '1 day') returning id into quiz;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (quiz, sc, 1, 'numeric', 'A cyclist travels 120 m in 20 s. What is their speed in m/s?', 1, t_mot) returning id into zq1;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (quiz, sc, 2, 'short', 'Explain why a ball thrown upwards slows down.', 2, t_mot) returning id into zq2;
+  insert into public.question_keys (question_id, tutor_id, answer) values (zq1, sc, '{"value": "6"}'), (zq2, sc, '{}');
+  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, time_spent_sec, max_score)
+  values (quiz, i3, sc, 'submitted', now() - interval '3 hours', now() - interval '2 hours', 640, 3) returning id into za;
+  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer, auto_marks) values
+    (za, zq1, i3, sc, '{"value": "6"}', 1),
+    (za, zq2, i3, sc, '{"text": "Gravity pulls it down, against the way it is moving, so it loses speed."}', null);
+  -- DP biology: two answers that are very alike (Marking shows "Similar answers")
+  insert into public.assignments (tutor_id, kind, title, subject_id, topic_id, class_id, visibility, due_at)
+  values (sc, 'homework', 'Enzymes and temperature', s_bio, t_mol, c_dpb, 'visible', now() - interval '1 day') returning id into enz;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (enz, sc, 1, 'short', 'Explain what happens to an enzyme’s activity as the temperature rises well above its optimum.', 6, t_mol) returning id into eq;
+  insert into public.question_keys (question_id, tutor_id, answer) values (eq, sc, '{}');
+  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, max_score) values (enz, d1, sc, 'in_progress', now() - interval '30 hours', 6) returning id into ea1;
+  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, max_score) values (enz, d2, sc, 'in_progress', now() - interval '28 hours', 6) returning id into ea2;
+  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer) values
+    (ea1, eq, d1, sc, '{"text": "At high temperatures the enzyme molecules vibrate so much that the bonds holding the tertiary structure break. The active site changes shape, so the substrate no longer fits and fewer enzyme substrate complexes form. The enzyme is denatured and this cannot be reversed, so the rate of reaction falls quickly."}'),
+    (ea2, eq, d2, sc, '{"text": "When it gets too hot the enzyme molecules vibrate so much that the bonds holding the tertiary structure break. The active site changes shape, so the substrate no longer fits and fewer enzyme substrate complexes form. This is called denaturing and the rate drops."}');
+  update public.attempts set status = 'submitted', submitted_at = now() - interval '29 hours', time_spent_sec = 1500 where id = ea1;
+  update public.attempts set status = 'submitted', submitted_at = now() - interval '27 hours', time_spent_sec = 900 where id = ea2;
+  insert into public.lessons (tutor_id, title, body_md, subject_id, topic_id, class_id, visibility)
+  values (sc, 'Enzymes: the lock and key', E'## Why shape matters\n\nThe substrate fits the **active site**. Heat or the wrong pH changes the shape, and the enzyme stops working (it is **denatured**).',
+          s_bio, t_mol, c_dpb, 'visible');
+
+  -- ---------------------------------------------------------------- Priya: Grade 8 English (MYP)
+  insert into public.rubrics (tutor_id, title, criteria) values (en, 'Persuasive writing', '[
+    {"name": "Ideas and evidence", "levels": [{"label": "Beginning", "points": 1, "text": "One idea, little support"}, {"label": "Developing", "points": 2, "text": "Ideas with some evidence"}, {"label": "Secure", "points": 3, "text": "Clear ideas, good evidence"}, {"label": "Excellent", "points": 4, "text": "Convincing ideas, well chosen evidence"}]},
+    {"name": "Structure", "levels": [{"label": "Beginning", "points": 1, "text": "Hard to follow"}, {"label": "Developing", "points": 2, "text": "Paragraphs, some order"}, {"label": "Secure", "points": 3, "text": "Ordered, linked paragraphs"}, {"label": "Excellent", "points": 4, "text": "Builds to a strong ending"}]},
+    {"name": "Language", "levels": [{"label": "Beginning", "points": 1, "text": "Plain, some errors"}, {"label": "Developing", "points": 2, "text": "A few techniques"}, {"label": "Secure", "points": 3, "text": "Techniques used well"}, {"label": "Excellent", "points": 4, "text": "Precise, powerful language"}]}]')
+  returning id into rub;
+  -- a persuasive letter with peer review: Aisha's review of Tomas's letter is checked and shared; Tomas's review of Aisha's
+  -- waits for Priya; Aisha's letter is marked with the rubric and MYP criteria C and D
+  insert into public.assignments (tutor_id, kind, title, instructions_md, subject_id, topic_id, class_id, visibility, due_at, criteria, peer, peer_started_at, assessment)
+  values (en, 'homework', 'A letter to the council', 'Write to Lusaka City Council about something you would change in your neighbourhood.',
+          s_eng, t_pers, c_g8e, 'visible', now() - interval '3 days', '{C,D}',
+          '{"count": 1, "anonymous": true, "prompts": ["What went well?", "One thing that would make it better"], "rubric": true, "start": "due", "days": 3}',
+          now() - interval '3 days' + interval '1 hour', 'summative')
+  returning id into letter;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, options, marks, topic_id, rubric_id)
+  values (letter, en, 1, 'short', 'Write your letter (250 to 400 words).', '{"words": [250, 400]}', 12, t_pers, rub) returning id into lq1;
+  insert into public.question_keys (question_id, tutor_id, answer) values (lq1, en, '{}');
+  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, time_spent_sec, score, max_score, released, released_at, criteria, feedback_md)
+  values (letter, m1, en, 'returned', now() - interval '4 days', now() - interval '4 days' + interval '50 minutes', 3000, 8, 12, true, now() - interval '1 day',
+          '{"C": 6, "D": 5}', 'A strong, clear letter, Aisha. Next time, add one fact or number to back up your biggest point.')
+  returning id into le1;
+  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer, marks, rubric) values
+    (le1, lq1, m1, en, '{"text": "Dear Councillors, every morning I walk past the empty plot on our road. Imagine it as a small park, with trees for shade and benches for older neighbours. A park would give children a safe place to play and bring our community together..."}',
+     8, '{"0": 2, "1": 2, "2": 1}');
+  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, time_spent_sec, max_score)
+  values (letter, m2, en, 'submitted', now() - interval '4 days', now() - interval '4 days' + interval '45 minutes', 2700, 12) returning id into le2;
+  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer) values
+    (le2, lq1, m2, en, '{"text": "Dear Sir or Madam, have you ever waited for a bus in the rain? At our stop there is no shelter, and on wet days we arrive at school soaked. A simple shelter would protect pupils, workers and older people..."}');
+  insert into public.peer_reviews (assignment_id, attempt_id, author_id, reviewer_id, status, comments, answers, due_at, submitted_at, checked_by, checked_at)
+  values (letter, le2, m2, m1, 'shared', jsonb_build_object(lq1::text, 'Your opening question really pulls the reader in.'),
+          '["The question at the start, and the picture of arriving soaked", "Add a fact, like how many people use the stop"]', now(), now() - interval '2 days',
+          en, now() - interval '1 day'),
+         (letter, le1, m1, m2, 'done', jsonb_build_object(lq1::text, 'I can really picture the park.'),
+          '["The park idea is easy to imagine", "Say who would look after it"]', now(), now() - interval '1 day', null, null);
+  -- a reading passage with new kinds of question (fill in the blanks, matching, putting in order, a short answer with a word guide)
+  insert into public.assignments (tutor_id, kind, title, instructions_md, subject_id, topic_id, class_id, visibility, due_at, assessment, release_mode)
+  values (en, 'quiz', 'Persuasive techniques', 'Read the letter, then answer.', s_eng, t_pers, c_g8e, 'visible', now() + interval '4 days', 'formative', 'on_submit')
+  returning id into tech;
+  insert into public.question_passages (assignment_id, tutor_id, title, body_md, position)
+  values (tech, en, 'A letter to the editor', E'Dear Editor,\n\nWhy do we accept queues at our clinic that last all morning? Two in three families in our area wait more than three hours to see a nurse. **We** deserve better, and **we** can have it.\n\nEvery single day, every single child who waits is a child not in school. A second nurse would cut the wait in half.\n\nPlease support the petition for a second nurse.\n\nYours, a worried parent', 1)
+  returning id into pas;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, options, marks, topic_id, passage_id)
+  values (tech, en, 1, 'cloze', 'The writer opens with a [[1]] question and uses the pronoun [[2]] to include the reader.',
+          '{"gaps": [{"choices": ["rhetorical", "closed", "trick"]}, {}]}', 2, t_pers, pas) returning id into v_id;
+  insert into public.question_keys (question_id, tutor_id, answer) values (v_id, en, '{"gaps": [{"choice": "0"}, {"accept": ["we", "\"we\""]}]}');
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, options, marks, topic_id, passage_id)
+  values (tech, en, 2, 'match', 'Match each technique to its example in the letter.',
+          '{"left": ["Statistic", "Repetition", "Call to action"], "right": ["Please support the petition", "Two in three families", "Every single day, every single child"]}',
+          3, t_pers, pas) returning id into v_id;
+  insert into public.question_keys (question_id, tutor_id, answer) values (v_id, en, '{"pairs": ["1", "2", "0"]}');
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, options, marks, topic_id, passage_id)
+  values (tech, en, 3, 'order', 'Put the letter’s argument in order.',
+          '{"items": ["A second nurse would halve the wait", "Families wait hours to see a nurse", "So support the petition", "Children miss school while they wait"]}',
+          2, t_pers, pas) returning id into v_id;
+  insert into public.question_keys (question_id, tutor_id, answer) values (v_id, en, '{"order": ["1", "3", "0", "2"]}');
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, options, marks, topic_id)
+  values (tech, en, 4, 'short', 'Which technique do you find most persuasive, and why?', '{"words": [40, 80]}', 3, t_pers) returning id into v_id;
+  insert into public.question_keys (question_id, tutor_id, answer) values (v_id, en, '{}');
+  insert into public.units (class_id, title, starts, ends, ib, key_concept, related_concepts, global_context, inquiry, summary, objectives, assessment, shared, created_by, updated_by)
+  values (c_g8e, 'Persuasion and power', today - 21, today + 18, true, 'Communication', 'Audience imperatives, Purpose', 'Fairness and development',
+          'Writers persuade by choosing words, evidence and structure with their audience in mind.',
+          'How writers persuade, and how we can use the same tools to speak up for our community.',
+          E'Spot persuasive techniques\nPlan and write a persuasive letter\nGive and use feedback', 'Criteria C and D: a persuasive letter (summative)', true, en, en);
+
+  -- ---------------------------------------------------------------- Thandiwe: Grade 4 (PYP)
+  insert into public.units (class_id, title, starts, ends, pyp, theme, central_idea, lines_of_inquiry, key_concepts, learner_profile, summary, shared, created_by, updated_by) values
+    (c_g4, 'Water for life', today - 80, today - 40, true, 'planet', 'Water is a limited resource that people need to share and look after.',
+     E'Where our water comes from\nHow we use water\nHow we can save it', '{Function,Responsibility}', '{Caring,Thinkers}', 'Our first unit of the year.', true, py, py),
+    (c_g4, 'Markets and trade', today - 30, today + 18, true, 'organize', 'People trade goods and services to meet their needs and wants.',
+     E'How markets work\nWhy people trade\nHow our choices affect others', '{Function,Connection,Responsibility}', '{Inquirers,Communicators}',
+     'We visit a market, run our own stall and find out how prices are set.', true, py, py),
+    (c_g4, 'Stories we tell', today + 35, today + 80, true, 'express', 'Stories help people share their culture and values.',
+     E'Stories from our families\nHow stories are told\nWhat stories teach us', '{Perspective,Connection}', '{Open-minded,Reflective}', null, true, py, py);
+  insert into public.assignments (tutor_id, kind, title, instructions_md, subject_id, topic_id, class_id, visibility, due_at, release_mode)
+  values (py, 'homework', 'Market maths', 'Use what we found out at the market.', s_pyp, t_pmat, c_g4, 'visible', now() + interval '2 days', 'on_submit') returning id into mkt;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (mkt, py, 1, 'numeric', 'One mango costs K5. How much do 4 mangoes cost, in kwacha?', 1, t_pmat) returning id into kq1;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, options, marks, topic_id)
+  values (mkt, py, 2, 'mcq', 'You pay K20 for something that costs K12. How much change do you get?', '["K8", "K12", "K32"]', 1, t_pmat) returning id into kq2;
+  insert into public.question_keys (question_id, tutor_id, answer) values (kq1, py, '{"value": "20"}'), (kq2, py, '{"choice": 0}');
+  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, time_spent_sec, score, max_score, released, released_at)
+  values (mkt, k1, py, 'returned', now() - interval '20 hours', now() - interval '20 hours' + interval '9 minutes', 540, 2, 2, true, now() - interval '20 hours')
+  returning id into ka;
+  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer, auto_marks, marks) values
+    (ka, kq1, k1, py, '{"value": "20"}', 1, 1), (ka, kq2, k1, py, '{"choice": 0}', 1, 1);
+  insert into public.lessons (tutor_id, title, body_md, subject_id, topic_id, class_id, visibility)
+  values (py, 'What is a market?', E'## Buyers and sellers\n\nA **market** is a place where people buy and sell. Sellers want a good price; buyers want good value.\n\n**Think:** why do some stalls sell the same thing for different prices?',
+          s_pyp, t_uoi, c_g4, 'visible');
+
+  -- ---------------------------------------------------------------- Samuel: TOK, and the IB core
+  insert into public.core_cohorts (org_id, kind, title, session, deadlines, created_by)
+  values (org, 'cas', 'CAS, class of 2028', 'May 2028',
+          jsonb_build_array(jsonb_build_object('key', 'i1', 'label', 'First interview', 'due', today - 10),
+                            jsonb_build_object('key', 'plan', 'label', 'CAS project plan', 'due', today + 12),
+                            jsonb_build_object('key', 'i2', 'label', 'Second interview', 'due', today + 60)), co)
+  returning id into cas;
+  insert into public.core_projects (cohort_id, learner_id, supervisor_id) values (cas, d1, sc) returning id into pa;
+  insert into public.core_projects (cohort_id, learner_id, supervisor_id) values (cas, d2, sc) returning id into pb;
+  insert into public.core_entries (project_id, kind, author_id, title, body, day, strands, outcomes, hours, status, feedback, feedback_by, feedback_at, created_at)
+  values (pa, 'experience', d1, 'Coaching the under-10s football team', 'Every Saturday morning. I plan the drills and keep the little ones on task.',
+          today - 40, '{A,S}', '{2,4,5}', 18, 'approved', 'A real commitment. Write a reflection on what changed for you.', sc, now() - interval '20 days',
+          now() - interval '30 days'),
+         (pb, 'experience', d2, 'Tree planting with the eco club', 'We planted 60 indigenous trees along the school fence and made a watering rota.',
+          today - 6, '{S}', '{5,6}', 4, 'waiting', null, null, null, now() - interval '5 days');
+  insert into public.core_entries (project_id, kind, author_id, body, milestone, minutes, created_at)
+  values (pa, 'interview', sc, 'Talked about balancing CAS with exams. Amara wants to start a coding club as her CAS project.', 'i1', 20, now() - interval '9 days');
+  insert into public.core_cohorts (org_id, kind, title, session, deadlines, created_by)
+  values (org, 'ee', 'Extended Essay, class of 2028', 'May 2028',
+          jsonb_build_array(jsonb_build_object('key', 'rq', 'label', 'Research question', 'due', today - 7),
+                            jsonb_build_object('key', 'd1', 'label', 'First draft', 'due', today + 45),
+                            jsonb_build_object('key', 'final', 'label', 'Final essay', 'due', today + 160)), co)
+  returning id into ee;
+  insert into public.core_projects (cohort_id, learner_id, supervisor_id, title, subject)
+  values (ee, d1, ma, 'How well does a logistic model describe the growth of Lusaka’s population since 1990?', 'Mathematics') returning id into pa;
+  insert into public.core_projects (cohort_id, learner_id, supervisor_id, title, subject)
+  values (ee, d2, en, 'How does Chinua Achebe use proverbs to show Igbo values in Things Fall Apart?', 'English A') returning id into pb;
+  insert into public.core_entries (project_id, kind, author_id, title, body, status, created_at) values
+    (pa, 'journal', d1, 'Finding the data', 'Found census figures for 1990, 2000, 2010 and 2022. Next: fit the model and compare it with a straight line.', 'done', now() - interval '6 days'),
+    (pb, 'draft', d2, 'Research question and plan', 'My question, the three proverbs I will focus on, and a plan for each section.', 'waiting', now() - interval '2 days');
+  insert into public.core_entries (project_id, kind, author_id, body, milestone, minutes, created_at)
+  values (pa, 'meeting', ma, 'Agreed the research question. Amara will check the census sources and try two models.', 'rq', 20, now() - interval '8 days');
+  insert into public.core_cohorts (org_id, kind, title, session, deadlines, created_by)
+  values (org, 'tok', 'TOK, class of 2028', 'May 2028',
+          jsonb_build_array(jsonb_build_object('key', 'ex', 'label', 'TOK exhibition', 'due', today + 40),
+                            jsonb_build_object('key', 'essay', 'label', 'TOK essay', 'due', today + 300)), co)
+  returning id into tok;
+  insert into public.core_projects (cohort_id, learner_id, supervisor_id) values (tok, d1, co) returning id into pa;
+  insert into public.core_projects (cohort_id, learner_id, supervisor_id) values (tok, d2, co);
+  insert into public.core_entries (project_id, kind, author_id, title, body, status, created_at)
+  values (pa, 'journal', d1, 'Objects for my exhibition', 'My grandmother’s recipe book, a weather app and a map of Lusaka from 1960. All about how knowledge is passed on.', 'done', now() - interval '3 days');
+  insert into public.core_cohorts (org_id, kind, title, deadlines, created_by)
+  values (org, 'cp', 'Community project 2026–27',
+          jsonb_build_array(jsonb_build_object('key', 'prop', 'label', 'Proposal', 'due', today - 5),
+                            jsonb_build_object('key', 'act', 'label', 'Action done', 'due', today + 45),
+                            jsonb_build_object('key', 'final', 'label', 'Presentation', 'due', today + 90)), co)
+  returning id into cp;
+  insert into public.core_projects (cohort_id, learner_id, supervisor_id, team, title)
+  values (cp, m1, en, 'Reading corner', 'A reading corner for the clinic’s waiting room') returning id into pa;
+  insert into public.core_projects (cohort_id, learner_id, supervisor_id, team, title)
+  values (cp, m2, en, 'Reading corner', 'A reading corner for the clinic’s waiting room');
+  insert into public.core_entries (project_id, kind, author_id, title, body, status, created_at)
+  values (pa, 'journal', m1, 'Talking to the clinic', 'The nurse said children get bored waiting. We asked families for books they no longer need: 35 so far!', 'done', now() - interval '4 days');
+  insert into public.core_entries (project_id, kind, author_id, body, milestone, minutes, created_at)
+  values (pa, 'meeting', en, 'Proposal agreed. Next: a sign-up sheet for volunteers and a box at the clinic.', 'prop', 15, now() - interval '5 days');
+
+  -- ---------------------------------------------------------------- reports: the school's look, two that went out, one being written
+  insert into public.report_brands (org_id, colour, address, contact, head_name, head_title, footer, updated_by)
+  values (org, '#1F3A5F', 'Mopane Ridge Road, Lusaka (a pretend school)', '+260 97 000 0000 · office@mopaneridge.example', 'Grace Mwansa', 'Head of school',
+          'Mopane Ridge: curious minds, kind hearts.', hd);
+  insert into public.report_rounds (org_id, title, starts, ends, due, scale, effort, class_ids, status, published_at, created_by, proofing)
+  values (org, 'Mid-term report', wk0 - 91, wk0 - 52, wk0 - 53, 'letters', true, array[c_y10m, c_y10p], 'published', (wk0 - 48)::timestamptz, hd, true)
+  returning id into r1;
+  insert into public.report_entries (round_id, learner_id, class_id, grade, effort, comment, done, by_id, check_state, checked_by, checked_at) values
+    (r1, i1, c_y10m, 'A', 1, 'Chipo works carefully and explains her steps clearly. Next: more practice with geometry.', true, ma, 'checked', hd, (wk0 - 50)::timestamptz),
+    (r1, i2, c_y10m, 'C', 2, 'Tendai has made good progress with algebra. He should hand homework in on time to keep it up.', true, ma, 'checked', hd, (wk0 - 50)::timestamptz),
+    (r1, i3, c_y10m, 'C', 3, 'Kofi is capable of more. Coming to the revision club would help.', true, ma, 'checked', hd, (wk0 - 50)::timestamptz),
+    (r1, i1, c_y10p, 'A', 1, 'Chipo’s practical work is careful and her write-ups are clear.', true, sc, 'checked', hd, (wk0 - 50)::timestamptz),
+    (r1, i2, c_y10p, 'B', 2, 'Tendai asks good questions in practicals. Keep revising the formulas.', true, sc, 'checked', hd, (wk0 - 50)::timestamptz),
+    (r1, i3, c_y10p, 'C', 2, 'Kofi enjoys practicals; his homework needs to come in on time.', true, sc, 'checked', hd, (wk0 - 50)::timestamptz);
+  insert into public.report_overall (round_id, learner_id, comment, by_id) values (r1, i1, 'A strong start to Year 10, Chipo. Keep asking questions.', hd);
+  insert into public.report_rounds (org_id, title, starts, ends, due, scale, effort, class_ids, status, published_at, created_by, descriptors, atl, profile)
+  values (org, 'Mid-term learning report', wk0 - 91, wk0 - 52, wk0 - 53, 'words', false, array[c_g4], 'published', (wk0 - 48)::timestamptz, hd,
+          '{Beginning,Developing,Achieving,Excelling}', true, true)
+  returning id into r2;
+  insert into public.report_entries (round_id, learner_id, class_id, grade, atl, comment, done, by_id) values
+    (r2, k1, c_g4, 'Achieving', '{"Thinking": 2, "Research": 2, "Communication": 3, "Social": 3, "Self-management": 2}',
+     'Mapalo is a kind, curious member of our class. She shares her ideas confidently and is growing as a reader.', true, py),
+    (r2, k2, c_g4, 'Developing', '{"Thinking": 2, "Research": 1, "Communication": 2, "Social": 2, "Self-management": 1}',
+     'Leo has wonderful questions. Next, he is working on finishing tasks on his own.', true, py);
+  insert into public.report_overall (round_id, learner_id, comment, by_id) values (r2, k1, 'A lovely half term, Mapalo. Well done!', py);
+  insert into public.report_rounds (org_id, title, starts, ends, due, scale, effort, class_ids, status, created_by, atl, proofing, proofreaders)
+  values (org, 'Term 1 report (DP)', wk0 - 91, wk0 + 18, wk0 + 9, 'ib', true, array[c_dpm, c_dpb, c_tok], 'writing', co, true, true, array[co])
+  returning id into r3;
+  insert into public.report_entries (round_id, learner_id, class_id, grade, effort, comment, done, by_id, check_state, check_note, checked_by, checked_at) values
+    (r3, d1, c_dpm, '6', 1, 'Amara is a thoughtful mathematician who explains her reasoning well. Next: more timed exam questions.', true, ma, 'checked', null, co, now() - interval '1 day'),
+    (r3, d2, c_dpm, '5', 2, 'Kabwe is quick with methods. He should show his reasons fully, especially in calculus.', true, ma, null, null, null, null),
+    (r3, d1, c_dpb, '6', 1, 'Amara works hard in practicals.', false, sc, 'returned', 'Please add one next step for Amara.', co, now() - interval '20 hours');
+
+  -- ---------------------------------------------------------------- the office: records, absences, a request to delete an account
+  insert into public.student_records (place_id, learner_id, student_no, birth_date, home_language, address, contacts, allergies, dietary, photos,
+                                      going_home, office_note, updated_by)
+  values (org, i1, 'MR-0412', make_date(extract(year from now())::int - 15, 3, 14), 'English, Bemba', '22 Mulungushi Road, Lusaka',
+          jsonb_build_array(jsonb_build_object('name', 'Ruth Banda', 'relation', 'Mother', 'phone', '+260 97 111 2233', 'collect', true),
+                            jsonb_build_object('name', 'Peter Banda', 'relation', 'Father', 'phone', '+260 96 444 5566', 'collect', true)),
+          'Peanuts (she carries an adrenaline pen)', 'No nuts', true, 'Collected by her mum or dad', 'Spare adrenaline pen kept in the office.', ofc);
+  insert into public.student_records (place_id, learner_id, student_no, contacts, going_home, photos, updated_by)
+  values (org, k1, 'MR-0733', jsonb_build_array(jsonb_build_object('name', 'Ruth Banda', 'relation', 'Mother', 'phone', '+260 97 111 2233', 'collect', true)),
+          'School bus, route 3', true, ofc);
+  insert into public.student_records (place_id, learner_id, student_no, contacts, support, photos, going_home, updated_by)
+  values (org, i2, 'MR-0418', jsonb_build_array(jsonb_build_object('name', 'Grace Moyo', 'relation', 'Aunt', 'phone', '+260 95 222 7788')),
+          'Dyslexia: coloured overlays and extra time help. Reading aloud is fine if he offers.', false, 'Takes the school bus', ofc);
+  insert into public.student_records (place_id, learner_id, student_no, medical, photos, updated_by)
+  values (org, i3, 'MR-0421', 'Asthma: his inhaler is in his bag.', true, ofc);
+  insert into public.student_records (place_id, learner_id, student_no, contacts, updated_by)
+  values (org, m2, 'MR-0588', jsonb_build_array(jsonb_build_object('name', 'Natasha Kunda', 'relation', 'Mother', 'phone', '+260 97 555 0101')), ofc);
+  insert into public.absence_reports (place_id, learner_id, by_id, by_parent, starts, ends, part, at_time, reason, note, status, reply, decided_by, decided_at, created_at)
+  values (org, i1, p1, true, ill, ill, 'day', null, 'ill', 'A fever since last night.', 'accepted', 'Get well soon, Chipo!', ofc, ill + time '09:00', ill + time '07:10'),
+         (org, i1, p1, true, today + 8, today + 8, 'late', '10:30', 'medical', 'Dentist at 9; she’ll be in by 10:30.', 'waiting', null, null, null, now() - interval '3 hours'),
+         (org, k1, p1, true, nd, nd, 'day', null, 'ill', 'Mapalo has a cold and is staying home today.', 'waiting', null, null, null, now() - interval '1 hour');
+  insert into public.delete_requests (learner_id, org_id, note, status, asked_at)
+  values (d2, org, 'I’m moving to a school in Cape Town in January. Please delete my StudyBridge account when I go.', 'waiting', now() - interval '1 day');
+
+  -- ---------------------------------------------------------------- class streams
+  v_id := gen_random_uuid();
+  insert into public.class_posts (class_id, group_id, author_id, body_md, replies, pinned, visible_from, notified_at)
+  select x, v_id, hd, 'Sports day is on Friday. Wear your house colours, and bring water!', 'off', true, now() - interval '2 days', now()
+    from unnest(array[c_y10m, c_dpm, c_y10p, c_dpb, c_g8e, c_tok, c_g4]) x;
+  insert into public.class_posts (class_id, group_id, author_id, body_md, replies, visible_from, notified_at)
+  values (c_y10m, gen_random_uuid(), ma, 'Which topic should we go over again before the algebra test? Reply below.', 'class', now() - interval '1 day', now())
+  returning id into sp;
+  insert into public.class_post_replies (post_id, author_id, body, created_at) values
+    (sp, i1, 'Simultaneous equations, please', now() - interval '20 hours'),
+    (sp, i2, 'Same, and the graph questions', now() - interval '18 hours'),
+    (sp, ma, 'Good idea. We’ll start with those on Monday.', now() - interval '17 hours');
+  insert into public.class_posts (class_id, group_id, author_id, body_md, replies, visible_from, notified_at)
+  values (c_g8e, gen_random_uuid(), en, 'Your peer reviews for the council letters are in. Read yours, then tell me one thing you’ll change.', 'teachers', now() - interval '1 day', now())
+  returning id into sp;
+  insert into public.class_post_replies (post_id, author_id, body, created_at) values (sp, m1, 'I’ll add a fact about how many families use the plot.', now() - interval '10 hours');
+  insert into public.class_posts (class_id, group_id, author_id, body_md, replies, visible_from, notified_at)
+  values (c_g4, gen_random_uuid(), py, 'Our market stall is on Friday! Please bring a clean recycled box from home.', 'off', now() - interval '3 days', now());
+  insert into public.class_posts (class_id, group_id, author_id, body_md, replies, visible_from, notified_at)
+  values (c_tok, gen_random_uuid(), co, 'TOK exhibition: bring your three objects (or photos of them) on Monday.', 'class', now() - interval '5 hours', now())
+  returning id into sp;
+  insert into public.class_post_replies (post_id, author_id, body, created_at) values (sp, d1, 'Can one of them be an app on my phone?', now() - interval '3 hours'),
+                                                                                    (sp, co, 'Yes, a screenshot is fine.', now() - interval '2 hours');
+
+  -- ---------------------------------------------------------------- families: parents, messages, meetings, portfolios
+  insert into public.parent_links (parent_id, learner_id, tutor_id) values (p1, i1, ma), (p1, k1, py), (p2, d1, sc);
+  insert into public.family_threads (learner_id, parent_id, place_id, staff_id, started_by, last_at, created_at)
+  values (i1, p1, org, ma, p1, now() - interval '20 hours', now() - interval '2 days') returning id into th;
+  insert into public.family_messages (thread_id, author_id, body, created_at) values
+    (th, p1, 'Hello Mrs Tembo, Chipo found last week’s algebra homework hard. Is there anything we can do at home to help?', now() - interval '2 days'),
+    (th, ma, 'Thank you for asking! Ten minutes a day on simultaneous equations will make a real difference, and the Thursday revision club is open to her. We can talk more at the parents’ meetings.', now() - interval '20 hours');
+  insert into public.family_reads (thread_id, user_id, seen_at) values (th, p1, now() - interval '2 days'), (th, ma, now() - interval '20 hours');
+  insert into public.family_threads (learner_id, parent_id, place_id, to_office, started_by, last_at, created_at)
+  values (i1, p1, org, true, p1, now() - interval '3 hours', now() - interval '5 hours') returning id into th;
+  insert into public.family_messages (thread_id, author_id, body, created_at) values
+    (th, p1, 'Chipo has a new adrenaline pen. I’ll drop the spare one at the office tomorrow morning.', now() - interval '5 hours'),
+    (th, ofc, 'Thank you, Mrs Banda. We’ll keep it with her care plan in the office.', now() - interval '3 hours');
+  insert into public.family_reads (thread_id, user_id, seen_at) values (th, p1, now() - interval '5 hours'), (th, ofc, now() - interval '3 hours');
+  insert into public.family_threads (learner_id, parent_id, place_id, staff_id, started_by, last_at, created_at)
+  values (k1, p1, org, py, py, now() - interval '1 day', now() - interval '1 day') returning id into th;
+  insert into public.family_messages (thread_id, author_id, body, created_at) values
+    (th, py, 'Mapalo ran the till at our market stall today and didn’t get a single sum wrong. You should be very proud!', now() - interval '1 day');
+  insert into public.family_reads (thread_id, user_id, seen_at) values (th, py, now() - interval '1 day');
+  insert into public.family_threads (learner_id, parent_id, place_id, staff_id, started_by, last_at, created_at)
+  values (d1, p2, public._place_of(pt), pt, p2, now() - interval '4 hours', now() - interval '6 hours') returning id into th;
+  insert into public.family_messages (thread_id, author_id, body, created_at) values
+    (th, p2, 'Thank you for last week’s report, Peter. Should Amara do more past papers before her school test?', now() - interval '6 hours'),
+    (th, pt, 'Yes: one short paper a week is plenty. We’ll go through it together on Saturday.', now() - interval '4 hours');
+  insert into public.family_reads (thread_id, user_id, seen_at) values (th, p2, now() - interval '6 hours'), (th, pt, now() - interval '4 hours');
+
+  insert into public.meeting_events (place_id, created_by, title, note, how, location, slot_min, gap_min, closes_at, status, told_at, created_at)
+  values (org, ofc, 'Term 1 parents’ meetings', 'Ten minutes with each of your child’s teachers. Come to the hall, or meet by video from home.',
+          'choice', 'The main hall', 10, 0, public._series_start(md - 1, '00:00', tz), 'open', now() - interval '1 day', now() - interval '1 day')
+  returning id into ev;
+  insert into public.meeting_times (event_id, teacher_id, starts_at, ends_at, room)
+  select ev, x, public._series_start(md, '16:00', tz), public._series_start(md, '18:00', tz), r
+    from (values (ma, 'Table 1'), (sc, 'Table 2'), (en, 'Table 3'), (py, 'Table 4')) v (x, r);
+  insert into public.meeting_bookings (event_id, teacher_id, learner_id, parent_id, booked_by, starts_at, ends_at, how, parent_note) values
+    (ev, ma, i1, p1, p1, public._series_start(md, '16:20', tz), public._series_start(md, '16:30', tz), 'in_person', 'How is she getting on with algebra?'),
+    (ev, py, k1, p1, p1, public._series_start(md, '16:40', tz), public._series_start(md, '16:50', tz), 'in_person', null),
+    (ev, sc, d1, p2, p2, public._series_start(md, '17:00', tz), public._series_start(md, '17:10', tz), 'video', 'Her CAS project, and biology');
+
+  insert into public.portfolio_items (learner_id, added_by, title, body, class_id, places, created_at)
+  values (i1, i1, 'My fractions poster', 'I made this to explain adding fractions with different denominators. The hardest part was the drawings!',
+          c_y10m, array[org], now() - interval '6 days') returning id into pi;
+  insert into public.portfolio_comments (item_id, place_id, author_id, body, created_at)
+  values (pi, org, ma, 'Lovely, clear poster, Chipo. Could we put it on the class wall?', now() - interval '5 days'),
+         (pi, org, i1, 'Yes please!', now() - interval '5 days' + interval '2 hours');
+  insert into public.portfolio_items (learner_id, added_by, title, body, attempt_id, snapshot, class_id, places, created_at)
+  values (i1, i1, 'Simultaneous equations', 'I nearly had them all. Next time I’ll check my last step.', a_chipo,
+          jsonb_build_object('title', 'Simultaneous equations', 'kind', 'homework', 'subject', 'IGCSE Mathematics', 'score', 3, 'max', 4,
+                             'at', now() - interval '50 hours', 'from', 'Mopane Ridge International School (demo)'), c_y10m, array[org], now() - interval '18 hours');
+  insert into public.portfolio_items (learner_id, added_by, place_id, title, body, class_id, places, by_teacher, created_at)
+  values (i1, ma, org, 'Teacher’s pick: explaining tree diagrams', 'Chipo explained tree diagrams to her group so clearly that two of them got every probability question right.',
+          c_y10m, array[org], true, now() - interval '3 days');
+  insert into public.portfolio_items (learner_id, added_by, title, body, class_id, places, created_at)
+  values (k1, k1, 'Our market stall', 'I made the price signs and worked out the change. We sold 14 mangoes!', c_g4, array[org], now() - interval '1 day')
+  returning id into pi;
+  insert into public.portfolio_comments (item_id, place_id, author_id, body, created_at)
+  values (pi, org, py, 'Your price signs were so clear. Well done, Mapalo!', now() - interval '20 hours');
+
+  -- ---------------------------------------------------------------- Peter: a private tutor outside the school
+  insert into public.assignments (tutor_id, kind, title, instructions_md, subject_id, topic_id, learner_ids, visibility, due_at)
+  values (pt, 'homework', 'Moles and masses', 'Show the units at every step.', s_chem, t_stoi, array[d1], 'visible', now() - interval '3 days') returning id into chw;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (chw, pt, 1, 'numeric', 'How many moles are in 36 g of water ($M_r = 18$)?', 1, t_stoi) returning id into hq1;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (chw, pt, 2, 'numeric', 'What mass of carbon dioxide ($M_r = 44$) is 0.5 mol, in grams?', 1, t_stoi) returning id into hq2;
+  insert into public.questions (assignment_id, tutor_id, position, type, prompt_md, marks, topic_id)
+  values (chw, pt, 3, 'short', 'Explain what “limiting reagent” means.', 3, t_stoi) returning id into hq3;
+  insert into public.question_keys (question_id, tutor_id, answer) values (hq1, pt, '{"value": "2"}'), (hq2, pt, '{"value": "22"}'), (hq3, pt, '{}');
+  insert into public.attempts (assignment_id, learner_id, tutor_id, status, started_at, submitted_at, time_spent_sec, score, max_score, released, released_at, feedback_md)
+  values (chw, d1, pt, 'returned', now() - interval '4 days', now() - interval '4 days' + interval '25 minutes', 1500, 4, 5, true, now() - interval '3 days',
+          'Good, Amara. For question 3, say what happens to the other reagent too.') returning id into ha;
+  insert into public.responses (attempt_id, question_id, learner_id, tutor_id, answer, auto_marks, marks) values
+    (ha, hq1, d1, pt, '{"value": "2"}', 1, 1), (ha, hq2, d1, pt, '{"value": "22"}', 1, 1),
+    (ha, hq3, d1, pt, '{"text": "It is the reactant that runs out first, so it decides how much product you get."}', null, 2);
+  insert into public.lesson_series (tutor_id, title, learner_ids, weekday, start_time, timezone, duration_min, starts_on)
+  values (pt, 'IB Chemistry with Peter', array[d1], 6, '10:00', tz, 60, sat) returning id into series;
+  perform public._fill_series(series);
+  insert into public.comments (tutor_id, learner_id, author_id, body, created_at) values
+    (pt, d1, d1, 'Could we do equilibrium on Saturday? We start it at school next week.', now() - interval '30 hours'),
+    (pt, d1, pt, 'Good plan. Bring your school notes and we’ll get ahead.', now() - interval '28 hours'),
+    (ma, i1, i1, 'I got stuck on question 2. Do I add or take away?', now() - interval '52 hours'),
+    (ma, i1, ma, 'Add them: the $y$s cancel out. Then try it again!', now() - interval '51 hours');
+  insert into public.parent_reports (tutor_id, learner_id, week_start, status, data, comment, next_week, sent_at, sent_via)
+  values (pt, d1, wk, 'sent', public._report_numbers(pt, d1, wk::timestamptz, (wk + 7)::timestamptz),
+          'Amara worked steadily this week and her moles calculations are now quick and accurate.', 'Equilibrium, ahead of her school lessons.',
+          now() - interval '2 days', 'parent');
+
+  -- time studied over the last week
+  for d in 0..6 loop
+    insert into public.activity (learner_id, tutor_id, kind, subject_id, seconds, day) values
+      (i1, ma, 'study', s_igm, 1200 + d * 180, today - d),
+      (i2, ma, 'study', s_igm, case when d % 2 = 0 then 900 else 0 end, today - d),
+      (i3, sc, 'study', s_phy, case when d < 3 then 600 else 0 end, today - d),
+      (d1, ma, 'study', s_dpm, 1500, today - d),
+      (d1, pt, 'study', s_chem, case when d in (1, 4) then 1800 else 0 end, today - d),
+      (d2, sc, 'study', s_bio, case when d between 1 and 4 then 1100 else 0 end, today - d),
+      (m1, en, 'study', s_eng, 900, today - d),
+      (m2, en, 'study', s_eng, case when d = 2 then 700 else 0 end, today - d),
+      (k1, py, 'study', s_pyp, case when d % 2 = 1 then 600 else 0 end, today - d),
+      (k2, py, 'study', s_pyp, case when d = 0 then 400 else 0 end, today - d);
+  end loop;
+  delete from public.activity where seconds = 0 and learner_id in (i1, i2, i3, d1, d2, m1, m2, k1, k2);
+
+  -- ---------------------------------------------------------------- a student on her own (a test student: she never pays)
+  if stu is not null then
+    if c is null then raise exception 'Pick the content account first (Admin → Students), or make the demo without a student.'; end if;
+    select id into sub from public.subjects where tutor_id = c
+     order by (catalogue = 'cambridge:igcse:0607') desc, live desc, position, created_at limit 1;
+    update public.profiles
+       set role = 'learner', tutor_id = c, self_learner = true, test_student = true, display_name = 'Lina Haddad', timezone = tz,
+           grade = 10, country = 'Zambia', trial_until = now() + interval '7 days', study_board = 'Cambridge', study_level = 'IGCSE',
+           exam_date = make_date(extract(year from now() + interval '6 months')::int, 5, 1), exam_label = 'May/June',
+           study_hours = 4, study_goal_min = 34, plan_start = current_date, setup_done = true
+     where id = stu;
+    if sub is not null then insert into public.learner_subjects (learner_id, subject_id, tutor_id) values (stu, sub, c) on conflict do nothing; end if;
+  end if;
+
+  perform public._admin_log('demo_made', null, jsonb_build_object('accounts', p_accounts));
+  return public.admin_demo();
+end $$;
+
+-- Open a demo account: a fresh password for it (only ever a demo account), which the Owner's app signs in with
+create or replace function public.admin_demo_open(p_user uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare p public.profiles; pw text := encode(extensions.gen_random_bytes(18), 'hex');
+begin
+  perform public._admin();
+  select * into p from public.profiles where id = p_user and demo;
+  if p.id is null then raise exception 'That isn’t a demo account.'; end if;
+  update auth.users set encrypted_password = extensions.crypt(pw, extensions.gen_salt('bf')) where id = p_user;
+  return jsonb_build_object('id', p.id, 'email', p.email, 'password', pw, 'role', p.role, 'name', p.display_name);
+end $$;
+
+-- Remove the demo: its accounts and everything in them, and what hangs on the demo school (or tutor) rather than a person
+create or replace function public.admin_demo_remove() returns int
+language plpgsql security definer set search_path = public as $$
+declare
+  n int;
+  v_places uuid[];
+begin
+  perform public._admin();
+  v_places := array(select distinct m.org_id from public.org_members m join public.profiles p on p.id = m.user_id where p.demo)
+              || array(select id from public.profiles where demo);
+  delete from public.meeting_events where place_id = any (v_places);
+  delete from public.family_blocks where place_id = any (v_places);
+  delete from public.similarity_hashes where place_id = any (v_places);
+  delete from public.similarity_docs where place_id = any (v_places);
+  delete from public.learner_shares where place_id = any (v_places);
+  -- lessons first, while everyone is still here (taking a lesson away tells the learners it was for)
+  delete from public.lesson_series where tutor_id in (select id from public.profiles where demo);
+  delete from public.sessions where tutor_id in (select id from public.profiles where demo);
+  delete from auth.users where id in (select id from public.profiles where demo);
+  get diagnostics n = row_count;
+  -- and any demo sign-ups left half-made (the app stopped before they were filled in)
+  delete from auth.users where id in (select id from public.profiles where role is null and email like 'demo-%@gostudybridge.com');
+  delete from public.profiles where demo; -- (if the account itself had already gone)
+  -- the demo's own organisations, once nobody is left in them
+  delete from public.organisations o where o.id = any (v_places) and o.kind <> 'studybridge'
+     and not exists (select 1 from public.org_members m where m.org_id = o.id);
+  perform public._admin_log('demo_removed', null, jsonb_build_object('accounts', n));
+  return n;
+end $$;
+
+revoke execute on function public._demo_labels() from public, anon, authenticated;
+do $$
+declare f text;
+begin
+  foreach f in array array['admin_demo()', 'admin_demo_build(jsonb)', 'admin_demo_open(uuid)', 'admin_demo_remove()'] loop
+    execute format('revoke execute on function public.%s from public, anon', f);
+    execute format('grant execute on function public.%s to authenticated', f);
+  end loop;
+end $$;
+
 
 -- ---------------------------------------------------------------------
 -- Live updates in the app
