@@ -56,7 +56,7 @@ jobs:
           node test/walkthrough.mjs 2>&1 | tee walkthrough.txt
           status=${PIPESTATUS[0]}
           if [ $status -ne 0 ]; then
-            msg=$(tail -40 walkthrough.txt | tr -d '\r' | awk '{ gsub(/%/, "%25"); printf "%s%%0A", $0 }')
+            msg=$(tail -40 walkthrough.txt | tr -d '\r' | tail -c 3000 | sed '1d' | awk '{ gsub(/%/, "%25"); printf "%s%%0A", $0 }')
             echo "::error title=Walkthrough failed::$msg"
           fi
           exit $status
@@ -68,7 +68,7 @@ jobs:
           node test/product.mjs 2>&1 | tee product.txt
           status=${PIPESTATUS[0]}
           if [ $status -ne 0 ]; then
-            msg=$(tail -40 product.txt | tr -d '\r' | awk '{ gsub(/%/, "%25"); printf "%s%%0A", $0 }')
+            msg=$(tail -40 product.txt | tr -d '\r' | tail -c 3000 | sed '1d' | awk '{ gsub(/%/, "%25"); printf "%s%%0A", $0 }')
             echo "::error title=Product walkthrough failed::$msg"
           fi
           exit $status
@@ -111,7 +111,7 @@ jobs:
           node test/product.mjs 2>&1 | tee sweep.txt
           status=${PIPESTATUS[0]}
           if [ $status -ne 0 ]; then
-            msg=$(tail -40 sweep.txt | tr -d '\r' | awk '{ gsub(/%/, "%25"); printf "%s%%0A", $0 }')
+            msg=$(tail -40 sweep.txt | tr -d '\r' | tail -c 3000 | sed '1d' | awk '{ gsub(/%/, "%25"); printf "%s%%0A", $0 }')
             echo "::error title=Button sweep failed::$msg"
           fi
           exit $status

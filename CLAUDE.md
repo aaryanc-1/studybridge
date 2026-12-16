@@ -1022,6 +1022,9 @@ and tries again when Supabase says too many sign-ups (about 30 sign-ups and sign
 openDemo retries too. `admin_demo_remove` deletes the demo's lessons first (taking a lesson away notifies its learners, who must still
 exist), then the place-only rows (similarity, shares), the accounts and the demo's organisations. The block is near the end of setup.sql
 ("The demo school"), after every feature. Demo accounts never see Home's "Get StudyBridge ready" checklist. Privacy page: Flutterwave (name and email passed on) and Gmail (where hello@/support@ arrive).
+Run 120 (16 Dec 2026) released nothing: the sweep job failed in an older step (Canvas gaps to students on their own) while the test job
+passed the same commit, and its error note showed only step names: GitHub cuts a note at about 4 KB and the note kept the start of
+the last 40 lines. The walkthrough, product and sweep notes now keep the last 3,000 bytes, so the error itself shows.
 
 ## 2.0 (agreed 7 Oct 2026, not built; full plan in docs/MASTER.md "2.0 plan")
 - Aaryan is the Owner and decides everything, including who gets Admin/Reviewer access. He is Owner, Admin and
